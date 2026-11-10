@@ -1,0 +1,36 @@
+'use strict';
+
+const authService = require('../services/auth.service');
+const asyncHandler = require('../utils/asyncHandler');
+
+const meta = (req) => ({ ip: req.ip, userAgent: req.get('user-agent') });
+
+exports.login = asyncHandler(async (req, res) => {
+  const data = await authService.login(req.body, meta(req));
+  res.status(200).json({ success: true, data });
+});
+
+exports.refresh = asyncHandler(async (req, res) => {
+  const data = await authService.refresh(req.body.refreshToken, meta(req));
+  res.status(200).json({ success: true, data });
+});
+
+exports.logout = asyncHandler(async (req, res) => {
+  await authService.logout(req.body.refreshToken);
+  res.status(200).json({ success: true, message: 'Logged out' });
+});
+
+exports.me = asyncHandler(async (req, res) => {
+  const data = await authService.getProfile(req.user.id);
+  res.status(200).json({ success: true, data });
+});
+
+exports.register = asyncHandler(async (req, res) => {
+  const data = await authService.createUser(req.body);
+  res.status(201).json({ success: true, data });
+});
+
+exports.changePassword = asyncHandler(async (req, res) => {
+  await authService.changePassword(req.user.id, req.body);
+  res.status(200).json({ success: true, message: 'Password changed. Please log in again.' });
+});
