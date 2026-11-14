@@ -15,10 +15,34 @@ pool.on('error', (err) => {
   console.error('Unexpected PostgreSQL pool error:', err);
 });
 
-/** Run a single parameterized query. */
+/** Run a single parameterized query (auto-checks-out a client). */
 const query = (text, params) => pool.query(text, params);
 
-/** Run several queries atomically. `fn` receives a client with .query(). */
+/**
+ * Run `fn` inside a WRITE transaction.
+ *
+ * It first takes the advisory lock via fn_begin_write() so that, in the full
+ * kirana sync design, sync_seq order == commit order. Use this for EVERY
+ * transaction that inserts/updates/deletes anything. Read-only transactions
+ * can use withTransaction() below (no lock needed).
+ */
+const withWriteTx = async (fn) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT fn_begin_write()');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+/** Run `fn` inside a plain transaction (no advisory lock). Use for read-only. */
 const withTransaction = async (fn) => {
   const client = await pool.connect();
   try {
@@ -34,4 +58,4 @@ const withTransaction = async (fn) => {
   }
 };
 
-module.exports = { pool, query, withTransaction };
+module.exports = { pool, query, withWriteTx, withTransaction };

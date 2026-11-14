@@ -1,10 +1,10 @@
 'use strict';
 
 // Creates the first admin (shop owner) from ADMIN_* in .env. Safe to re-run.
-const { pool } = require('../config/db');
-const userQueries = require('../queries/user.queries');
-const passwordService = require('../services/password.service');
-const { strongPassword } = require('../validators/auth.validator');
+const { pool, withWriteTx } = require('../config/db');
+const userQueries = require('../modules/login/queries/user.queries');
+const passwordService = require('../modules/login/services/password.service');
+const { strongPassword } = require('../modules/login/validators/auth.validator');
 
 (async () => {
   try {
@@ -21,7 +21,7 @@ const { strongPassword } = require('../validators/auth.validator');
       return;
     }
     const passwordHash = await passwordService.hash(password);
-    const user = await userQueries.create({ name: fullName, username, passwordHash, role: 'admin' });
+    const user = await userQueries.create({ fullName, username, passwordHash, role: 'admin' });
     console.log(`Admin created: ${user.username} (${user.id})`);
   } catch (err) {
     console.error('Seed failed:', err.message);

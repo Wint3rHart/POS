@@ -1,7 +1,7 @@
 {
   "name": "pos-backend",
-  "version": "1.0.0",
-  "description": "Wholesale/Retail business management backend (Express + PostgreSQL)",
+  "version": "1.1.0",
+  "description": "Wholesale/Retail (kirana) business management backend (Express + PostgreSQL)",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",

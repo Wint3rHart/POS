@@ -1,0 +1,308 @@
+'use strict';
+
+// Parameterized SQL for the products module.
+// Writes accept a `client` (from withWriteTx) so they run inside the caller's
+// advisory-locked transaction; reads use the pool.
+
+const db = require('../../../config/db');
+const { query } = db;
+const exec = (client) => client || db;
+
+const PRODUCT_COLS = `id, sku, name, name_local, category_id, base_unit, track_expiry,
+                      reorder_level, is_active, created_at, updated_at`;
+
+// ── Categories ───────────────────────────────────────────────────────────
+const listCategories = async () => {
+  const { rows } = await query(
+    `SELECT id, name, created_at FROM categories WHERE deleted_at IS NULL ORDER BY name`
+  );
+  return rows;
+};
+
+const createCategory = async ({ name }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO categories (name) VALUES ($1) RETURNING id, name, created_at`,
+    [name]
+  );
+  return rows[0];
+};
+
+const updateCategory = async (id, { name }, client) => {
+  const { rows } = await exec(client).query(
+    `UPDATE categories SET name = $2, updated_at = now()
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id, name`,
+    [id, name]
+  );
+  return rows[0] || null;
+};
+
+const softDeleteCategory = async (id, client) => {
+  const { rowCount } = await exec(client).query(
+    `UPDATE categories SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`,
+    [id]
+  );
+  return rowCount > 0;
+};
+
+// ── Products: list / search ──────────────────────────────────────────────
+const listProducts = async ({ q, categoryId, isActive, limit, offset }) => {
+  const where = [`p.deleted_at IS NULL`];
+  const params = [];
+  if (q) {
+    params.push(`%${q}%`);
+    const i = params.length;
+    where.push(
+      `(p.name ILIKE $${i} OR p.sku ILIKE $${i} OR p.name_local ILIKE $${i}
+        OR EXISTS (SELECT 1 FROM product_units u WHERE u.product_id = p.id AND u.deleted_at IS NULL AND u.barcode ILIKE $${i}))`
+    );
+  }
+  if (categoryId) {
+    params.push(categoryId);
+    where.push(`p.category_id = $${params.length}`);
+  }
+  if (isActive !== undefined) {
+    params.push(isActive);
+    where.push(`p.is_active = $${params.length}`);
+  }
+  const whereSql = where.join(' AND ');
+
+  const { rows } = await query(
+    `SELECT p.id, p.sku, p.name, p.name_local, p.base_unit, p.track_expiry,
+            p.reorder_level, p.is_active, p.category_id, c.name AS category_name,
+            COALESCE(ps.stock_base, 0) AS stock_base, COALESCE(ps.stock_value, 0) AS stock_value
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id AND c.deleted_at IS NULL
+       LEFT JOIN v_product_stock ps ON ps.product_id = p.id
+      WHERE ${whereSql}
+      ORDER BY p.name
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset]
+  );
+  const { rows: c } = await query(
+    `SELECT COUNT(*)::int AS total FROM products p WHERE ${whereSql}`,
+    params
+  );
+  return { rows, total: c[0].total };
+};
+
+const findProductById = async (id) => {
+  const { rows } = await query(
+    `SELECT p.*, c.name AS category_name
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id AND c.deleted_at IS NULL
+      WHERE p.id = $1 AND p.deleted_at IS NULL`,
+    [id]
+  );
+  return rows[0] || null;
+};
+
+const getProductUnits = async (productId) => {
+  const { rows } = await query(
+    `SELECT id, product_id, label, unit_type, factor_to_base, barcode,
+            retail_price, wholesale_price, is_default
+       FROM product_units
+      WHERE product_id = $1 AND deleted_at IS NULL
+      ORDER BY is_default DESC, label`,
+    [productId]
+  );
+  return rows;
+};
+
+const getProductStockSummary = async (productId) => {
+  const { rows } = await query(
+    `SELECT stock_base, stock_value FROM v_product_stock WHERE product_id = $1`,
+    [productId]
+  );
+  return rows[0] || { stock_base: 0, stock_value: 0 };
+};
+
+const getProductBatches = async (productId) => {
+  const { rows } = await query(
+    `SELECT b.id, b.product_id, b.expiry_date, b.received_date, b.unit_cost_base,
+            b.qty_remaining,
+            CASE WHEN b.expiry_date IS NULL THEN NULL
+                 ELSE b.expiry_date - fn_shop_date(now()) END AS days_left
+       FROM stock_batches b
+      WHERE b.product_id = $1 AND b.deleted_at IS NULL
+      ORDER BY b.expiry_date NULLS LAST, b.received_date`,
+    [productId]
+  );
+  return rows;
+};
+
+// ── Products: write ──────────────────────────────────────────────────────
+const createProduct = async (p, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO products (name, name_local, sku, category_id, base_unit, track_expiry, reorder_level, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING ${PRODUCT_COLS}`,
+    [p.name, p.nameLocal || null, p.sku || null, p.categoryId || null, p.baseUnit, p.trackExpiry, p.reorderLevel, p.isActive]
+  );
+  return rows[0];
+};
+
+const PRODUCT_PATCH = {
+  name: 'name', nameLocal: 'name_local', sku: 'sku', categoryId: 'category_id',
+  baseUnit: 'base_unit', trackExpiry: 'track_expiry', reorderLevel: 'reorder_level', isActive: 'is_active',
+};
+
+const updateProduct = async (id, patch, client) => {
+  const sets = [];
+  const vals = [];
+  let i = 1;
+  for (const [camel, col] of Object.entries(PRODUCT_PATCH)) {
+    if (patch[camel] !== undefined) {
+      sets.push(`${col} = $${i}`);
+      vals.push(patch[camel]);
+      i++;
+    }
+  }
+  if (!sets.length) {
+    const { rows } = await exec(client).query(
+      `SELECT ${PRODUCT_COLS} FROM products WHERE id = $1 AND deleted_at IS NULL`,
+      [id]
+    );
+    return rows[0] || null;
+  }
+  sets.push(`updated_at = now()`);
+  vals.push(id);
+  const { rows } = await exec(client).query(
+    `UPDATE products SET ${sets.join(', ')} WHERE id = $${i} AND deleted_at IS NULL RETURNING ${PRODUCT_COLS}`,
+    vals
+  );
+  return rows[0] || null;
+};
+
+const softDeleteProduct = async (id, client) => {
+  const { rowCount } = await exec(client).query(
+    `UPDATE products SET deleted_at = now(), is_active = FALSE WHERE id = $1 AND deleted_at IS NULL`,
+    [id]
+  );
+  return rowCount > 0;
+};
+
+// ── Units ────────────────────────────────────────────────────────────────
+const createUnit = async (u, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO product_units (product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default`,
+    [u.productId, u.label, u.unitType, u.factorToBase, u.barcode || null, u.retailPrice, u.wholesalePrice, u.isDefault]
+  );
+  return rows[0];
+};
+
+const findUnit = async (unitId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT * FROM product_units WHERE id = $1 AND deleted_at IS NULL`,
+    [unitId]
+  );
+  return rows[0] || null;
+};
+
+const UNIT_PATCH = {
+  label: 'label', unitType: 'unit_type', factorToBase: 'factor_to_base', barcode: 'barcode',
+  retailPrice: 'retail_price', wholesalePrice: 'wholesale_price', isDefault: 'is_default',
+};
+
+const updateUnit = async (unitId, patch, client) => {
+  const sets = [];
+  const vals = [];
+  let i = 1;
+  for (const [camel, col] of Object.entries(UNIT_PATCH)) {
+    if (patch[camel] !== undefined) {
+      sets.push(`${col} = $${i}`);
+      vals.push(patch[camel]);
+      i++;
+    }
+  }
+  if (!sets.length) {
+    const { rows } = await exec(client).query(
+      `SELECT id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default
+         FROM product_units WHERE id = $1 AND deleted_at IS NULL`,
+      [unitId]
+    );
+    return rows[0] || null;
+  }
+  sets.push(`updated_at = now()`);
+  vals.push(unitId);
+  const { rows } = await exec(client).query(
+    `UPDATE product_units SET ${sets.join(', ')} WHERE id = $${i} AND deleted_at IS NULL
+     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default`,
+    vals
+  );
+  return rows[0] || null;
+};
+
+const softDeleteUnit = async (unitId, client) => {
+  const { rowCount } = await exec(client).query(
+    `UPDATE product_units SET deleted_at = now(), is_default = FALSE WHERE id = $1 AND deleted_at IS NULL`,
+    [unitId]
+  );
+  return rowCount > 0;
+};
+
+// Enforce "at most one default per product" (uq_pu_default partial unique index).
+const clearOtherDefaults = async (productId, keepUnitId, client) => {
+  await exec(client).query(
+    `UPDATE product_units SET is_default = FALSE, updated_at = now()
+      WHERE product_id = $1 AND is_default AND deleted_at IS NULL
+        AND ($2::uuid IS NULL OR id <> $2)`,
+    [productId, keepUnitId || null]
+  );
+};
+
+// ── Stock ────────────────────────────────────────────────────────────────
+const createBatch = async (b, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO stock_batches (product_id, expiry_date, unit_cost_base)
+     VALUES ($1, $2, $3)
+     RETURNING id, product_id, expiry_date, received_date, unit_cost_base, qty_remaining`,
+    [b.productId, b.expiryDate || null, b.unitCostBase]
+  );
+  return rows[0];
+};
+
+const getBatch = async (batchId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT id, product_id, expiry_date, received_date, unit_cost_base, qty_remaining
+       FROM stock_batches WHERE id = $1 AND deleted_at IS NULL`,
+    [batchId]
+  );
+  return rows[0] || null;
+};
+
+// Insert a movement; trg_movement_update_batch keeps stock_batches.qty_remaining in sync.
+const createMovement = async (m, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, note, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, movement_type, qty_base, created_at`,
+    [m.productId, m.batchId, m.movementType, m.qty, m.note || null, m.createdBy || null]
+  );
+  return rows[0];
+};
+
+const lowStock = async () => {
+  const { rows } = await query(
+    `SELECT product_id, name, base_unit, reorder_level, stock_base, stock_value FROM v_low_stock ORDER BY stock_base`
+  );
+  return rows;
+};
+
+const expiringStock = async () => {
+  const { rows } = await query(
+    `SELECT batch_id, product_id, name, expiry_date, qty_remaining, days_left
+       FROM v_expiring_stock ORDER BY days_left`
+  );
+  return rows;
+};
+
+module.exports = {
+  listCategories, createCategory, updateCategory, softDeleteCategory,
+  listProducts, findProductById, getProductUnits, getProductStockSummary, getProductBatches,
+  createProduct, updateProduct, softDeleteProduct,
+  createUnit, findUnit, updateUnit, softDeleteUnit, clearOtherDefaults,
+  createBatch, getBatch, createMovement,
+  lowStock, expiringStock,
+};
