@@ -11,15 +11,18 @@ const exec = (client) => client || db;
 const VENDOR_COLS = `id, name, contact_person, phone, alt_phone, email, address, city, ntn,
                      notes, is_active, created_at, updated_at`;
 
-// ── Doc-number generation (app-owned; safe under the withWriteTx advisory lock) ──
-const nextDocNo = async (table, col, prefix, client) => {
-  const { rows } = await exec(client).query(
-    `SELECT COALESCE(MAX((regexp_match(${col}, '([0-9]+)$'))[1])::int), 0) + 1 AS next FROM ${table}`
-  );
-  return `${prefix}-${String(rows[0].next).padStart(5, '0')}`;
+// ── Doc-number generation ────────────────────────────────────────────────
+// fn_next_doc_no(device, docType) -> '<prefix>-<CODE>-NNNNN' from a per-device
+// counter. Safe under the withWriteTx advisory lock; never collides offline.
+const { getDeviceId } = require('../../../utils/requestContext');
+const nextDocNo = async (docType, client) => {
+  const deviceId = getDeviceId();
+  if (!deviceId) throw new Error('No device context for document-number generation');
+  const { rows } = await exec(client).query(`SELECT fn_next_doc_no($1, $2) AS no`, [deviceId, docType]);
+  return rows[0].no;
 };
-const nextPurchaseNo = (client) => nextDocNo('purchases', 'purchase_no', 'PUR', client);
-const nextPaymentNo = (client) => nextDocNo('vendor_payments', 'payment_no', 'VPAY', client);
+const nextPurchaseNo = (client) => nextDocNo('purchase', client);
+const nextPaymentNo = (client) => nextDocNo('vendor_payment', client);
 
 // ── Vendors ──────────────────────────────────────────────────────────────
 const listVendors = async ({ q, isActive, limit, offset }) => {

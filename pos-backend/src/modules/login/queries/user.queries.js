@@ -5,7 +5,7 @@ const { withWriteTx } = db;
 
 const exec = (client) => client || db;
 
-const PUBLIC_COLUMNS = `id, full_name, username, role, is_active, last_login_at, created_at, updated_at`;
+const PUBLIC_COLUMNS = `id, name, username, role, is_active, last_login_at, created_at, updated_at`;
 
 /**
  * Find a user by username (case-insensitive), joined with their user_security
@@ -45,7 +45,7 @@ const findById = async (id, client) => {
 const create = async ({ fullName, username, passwordHash, role }) =>
   withWriteTx(async (client) => {
     const { rows } = await client.query(
-      `INSERT INTO users (full_name, username, password_hash, role)
+      `INSERT INTO users (name, username, password_hash, role)
        VALUES ($1, $2, $3, $4)
        RETURNING ${PUBLIC_COLUMNS}`,
       [fullName, username, passwordHash, role]

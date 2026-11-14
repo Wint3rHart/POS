@@ -38,7 +38,7 @@ const createProductSchema = z.object({
     trackExpiry: z.boolean().optional().default(false),
     reorderLevel: z.number().min(0).optional().default(0),
     isActive: z.boolean().optional().default(true),
-    units: z.array(unitBody).optional(),
+    units: z.array(unitBody).max(50).optional(),
   }),
 });
 

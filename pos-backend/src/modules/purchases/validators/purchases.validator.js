@@ -64,7 +64,7 @@ const createPurchaseSchema = z.object({
     discount: z.number().min(0).optional().default(0),
     otherCharges: z.number().min(0).optional().default(0), // transport, loading, etc.
     notes: z.string().max(500).optional(),
-    items: z.array(itemBody).min(1, 'a purchase needs at least one item'),
+    items: z.array(itemBody).min(1, 'a purchase needs at least one item').max(500),
     payment: z
       .object({
         amount: z.number().positive(),

@@ -1,17 +1,48 @@
 # POS Backend (Node.js + Express + PostgreSQL)
 
-Auth for the kirana / superstore backend. Schema is aligned with the kirana
-v2.1.0 design (`user_security`, `user_sessions`, `role_permissions`,
-`fn_has_permission`, `fn_begin_write`).
+REST API for the Superstore / kirana management system: auth, products & stock,
+vendors & purchases, customers & sales, returns, finance (expenses / cash book /
+day closing), and reports. Business rules live in the PostgreSQL schema (triggers,
+refresh functions, append-only ledgers) so a client bug cannot corrupt the books.
+87 endpoints across 9 resource groups, all RBAC-gated. See the top-level `README.md`
+for the full project overview and quick-look examples.
 
 ## Setup
 ```bash
 npm install
-cp .env.example .env        # fill in DATABASE_URL and JWT_ACCESS_SECRET
-npm run migrate             # creates tables + seeds role_permissions
-npm run seed:admin          # creates first admin (owner) from ADMIN_* in .env
+cp .env.example .env        # set DATABASE_URL and a REAL JWT_ACCESS_SECRET (>= 32 chars; placeholders are rejected)
+npm run migrate             # applies 001_init_schema.sql + 002_hardening.sql (full schema + review fixes)
+npm run seed:admin          # creates the first admin (owner) from ADMIN_* in .env
 npm run dev                 # http://localhost:5000
 ```
+
+## Tests
+```bash
+createdb pos_test
+TEST_DATABASE_URL=postgres://user:pass@localhost:5432/pos_test npm test
+```
+The suite rebuilds the schema of the database it points at, so the name must end in
+`_test`. It covers boot, login, the full trade loop, price/credit enforcement,
+business-rule 4xx mapping, idempotency, day-lock, RBAC, and every report endpoint.
+
+## v1.2.0 — live-DB review fixes
+- `server.js` boot crash (`../config/env` → `./config/env`); `full_name`→`name` in users.
+- Document numbers switched to the schema's `fn_next_doc_no(device, docType)` — per-device
+  prefixes (`SRV-S-00001`), safe under the advisory lock, never colliding offline. This
+  also fixes the `COALESCE(MAX(...)::int), 0)` SQL typo that crashed every create.
+- `trg_check_return_party` nested-IF fix (PL/pgSQL does not short-circuit `AND`) — purchase
+  returns were crashing 100% of the time. In `001` for fresh installs, `002` for existing DBs.
+- PostgreSQL constraint/trigger errors now map to readable 4xx (check_violation→422,
+  unique→409, deadlock/lock→503+Retry-After) instead of bare 500s.
+- Pricing: a cashier must charge the list price (retail/wholesale tier or the customer's
+  special price) or more; selling below needs `price.manage`. Discounts without `price.manage`
+  are capped at the customer's standing `defaultDiscountPct`.
+- Credit limit: a sale that would push a customer past their `creditLimit` is rejected (409)
+  unless the user holds `credit.override` (manager/admin; seeded in `002`).
+- `JWT_ACCESS_SECRET` must be a real secret; known placeholders are rejected at boot.
+- `Idempotency-Key` header on any POST replays the original response on retry (no duplicate
+  documents); same key + different body = 422. Table + middleware (`002` + `middlewares/idempotency.js`).
+- zod array inputs bounded (`.max()`); zod floor bumped to `^3.25.0`.
 
 ## Folder structure
 ```

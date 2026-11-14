@@ -1675,13 +1675,20 @@ END $$;
 -- D2. A return must belong to the same customer / vendor as the original document
 CREATE FUNCTION trg_check_return_party() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_TABLE_NAME = 'sale_returns' AND NEW.sale_id IS NOT NULL THEN
-    IF NEW.customer_id IS DISTINCT FROM (SELECT customer_id FROM sales WHERE id = NEW.sale_id) THEN
+  -- PL/pgSQL does NOT short-circuit AND: the original
+  --   TG_TABLE_NAME = 'sale_returns' AND NEW.sale_id IS NOT NULL
+  -- evaluated NEW.sale_id on the purchase_returns table (which has no sale_id
+  -- column) and crashed EVERY purchase return. The table test and the column
+  -- access must be in separate (nested) IFs.
+  IF TG_TABLE_NAME = 'sale_returns' THEN
+    IF NEW.sale_id IS NOT NULL
+       AND NEW.customer_id IS DISTINCT FROM (SELECT customer_id FROM sales WHERE id = NEW.sale_id) THEN
       RAISE EXCEPTION 'Return %: customer differs from the original sale', NEW.return_no
         USING ERRCODE = 'check_violation';
     END IF;
-  ELSIF TG_TABLE_NAME = 'purchase_returns' AND NEW.purchase_id IS NOT NULL THEN
-    IF NEW.vendor_id IS DISTINCT FROM (SELECT vendor_id FROM purchases WHERE id = NEW.purchase_id) THEN
+  ELSIF TG_TABLE_NAME = 'purchase_returns' THEN
+    IF NEW.purchase_id IS NOT NULL
+       AND NEW.vendor_id IS DISTINCT FROM (SELECT vendor_id FROM purchases WHERE id = NEW.purchase_id) THEN
       RAISE EXCEPTION 'Return %: vendor differs from the original purchase', NEW.return_no
         USING ERRCODE = 'check_violation';
     END IF;

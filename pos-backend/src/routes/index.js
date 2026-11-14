@@ -9,7 +9,15 @@ router.use('/categories', require('../modules/products/routes/categories.routes'
 router.use('/products', require('../modules/products/routes/products.routes'));
 router.use('/vendors', require('../modules/purchases/routes/vendors.routes'));
 router.use('/purchases', require('../modules/purchases/routes/purchases.routes'));
+router.use('/customers', require('../modules/sales/routes/customers.routes'));
+router.use('/sales', require('../modules/sales/routes/sales.routes'));
+router.use('/sale-returns', require('../modules/returns/routes/sale-returns.routes'));
+router.use('/purchase-returns', require('../modules/returns/routes/purchase-returns.routes'));
+router.use('/expenses', require('../modules/finance/routes/expenses.routes'));
+router.use('/cash', require('../modules/finance/routes/cash.routes'));
+router.use('/day-closings', require('../modules/finance/routes/day-closings.routes'));
+router.use('/reports', require('../modules/reports/routes/reports.routes'));
 // Future modules:
-//   router.use('/sales',    require('../modules/sales/routes/sales.routes'));
+//   router.use('/sync', require('../modules/sync/routes/sync.routes'));
 
 module.exports = router;

@@ -12,7 +12,7 @@ const INVALID_CREDENTIALS = 'Invalid username or password';
 
 const toPublicUser = (u) => ({
   id: u.id,
-  fullName: u.full_name,
+  fullName: u.name,
   username: u.username,
   role: u.role,
   isActive: u.is_active,
