@@ -5,6 +5,13 @@ const router = require('express').Router();
 router.get('/health', (req, res) => res.json({ success: true, status: 'ok', uptime: process.uptime() }));
 
 router.use('/auth', require('../modules/login/routes/auth.routes'));
+// Everything below requires login. Idempotency runs AFTER authentication so a
+// replayed response can never be served to (or leaked across) unauthenticated callers.
+const authenticate = require('../middlewares/authenticate');
+const idempotency = require('../middlewares/idempotency');
+router.use(['/categories', '/products', '/vendors', '/purchases', '/customers', '/sales',
+  '/sale-returns', '/purchase-returns', '/expenses', '/cash', '/day-closings', '/reports'], authenticate, idempotency);
+
 router.use('/categories', require('../modules/products/routes/categories.routes'));
 router.use('/products', require('../modules/products/routes/products.routes'));
 router.use('/vendors', require('../modules/purchases/routes/vendors.routes'));

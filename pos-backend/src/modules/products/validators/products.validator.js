@@ -3,7 +3,8 @@
 const { z } = require('zod');
 
 const uuid = z.string().uuid('id must be a UUID');
-const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expiryDate must be YYYY-MM-DD');
+const { dateStr: makeDateStr } = require('../../../utils/dateStr');
+const dateStr = makeDateStr('expiryDate');
 
 // ── Categories ───────────────────────────────────────────────────────────
 const createCategorySchema = z.object({

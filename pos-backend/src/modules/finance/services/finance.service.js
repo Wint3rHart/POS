@@ -185,14 +185,14 @@ const getDayClosing = async (id) => {
 
 const closeDay = async (body, userId) =>
   withWriteTx(async (client) => {
-    const today = await q.todayShopDate();
+    const today = await q.todayShopDate(client);
     if (body.closingDate > today) {
       throw ApiError.badRequest('You cannot close a future day');
     }
     const existing = await q.findDayClosingByDate(body.closingDate, client);
     if (existing) throw ApiError.conflict(`Day ${body.closingDate} is already closed`);
 
-    const s = await q.cashSummary(body.closingDate);
+    const s = await q.cashSummary(body.closingDate, client);
     const d = await q.insertDayClosing(
       {
         closingDate: body.closingDate,

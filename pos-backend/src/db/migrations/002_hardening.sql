@@ -47,14 +47,15 @@ WHERE NOT EXISTS (
 --    replays the original response (Idempotent-Replayed: true) instead of creating
 --    a duplicate document. Same key + different body = 422. Kept 48 h.
 CREATE TABLE IF NOT EXISTS idempotency_keys (
-  key            TEXT PRIMARY KEY,            -- the client-supplied Idempotency-Key (a UUID)
-  user_id        UUID REFERENCES users(id),
+  key            TEXT NOT NULL,               -- the client-supplied Idempotency-Key (a UUID)
+  user_id        UUID NOT NULL REFERENCES users(id),
   method         TEXT NOT NULL,
   path           TEXT NOT NULL,
-  body_hash      TEXT NOT NULL,               -- sha256 of the canonical request body
+  body_hash      TEXT NOT NULL,               -- sha256 of the request body
   status_code    INTEGER,
   response_body  JSONB,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  expires_at     TIMESTAMPTZ NOT NULL DEFAULT now() + interval '48 hours'
+  expires_at     TIMESTAMPTZ NOT NULL DEFAULT now() + interval '48 hours',
+  PRIMARY KEY (user_id, key)                  -- keys are scoped per user: one user can never replay another's response
 );
 CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys (expires_at);

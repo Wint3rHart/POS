@@ -17,6 +17,14 @@ const start = async () => {
     console.log(`Server running on port ${config.port} (${config.nodeEnv})`);
   });
 
+  const purge = () =>
+    pool
+      .query('DELETE FROM idempotency_keys WHERE expires_at < now()')
+      .catch((e) => console.error('idempotency purge failed:', e.message));
+  purge();
+  const purgeTimer = setInterval(purge, 60 * 60 * 1000);
+  purgeTimer.unref();
+
   const shutdown = (signal) => {
     console.log(`${signal} received, shutting down...`);
     server.close(async () => {

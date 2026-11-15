@@ -35,10 +35,6 @@ app.use(limiters.global);
 // read the authenticated user + device without threading them through signatures.
 app.use(require('./middlewares/deviceContext'));
 app.use(require('./middlewares/requestContext'));
-// Idempotency for POST (opt-in via Idempotency-Key header): a retried create
-// replays the original response instead of duplicating a document.
-app.use(require('./middlewares/idempotency'));
-
 app.use('/api', routes);
 
 app.use(notFound);

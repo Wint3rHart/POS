@@ -31,14 +31,27 @@ const mapPgError = (err) => {
   if (!err || typeof err.code !== 'string') return null;
   const code = err.code;
 
-  if (code === '23505') {
-    return { status: 409, message: err.message || 'Resource already exists' };
+  // Raw driver messages name tables, columns and values; never echo them to clients.
+  if (code === '23505') return { status: 409, message: 'A record with the same unique value already exists' };
+  if (code === '23503') return { status: 422, message: 'Referenced record does not exist or is still in use' };
+  if (code === '23502') return { status: 422, message: 'A required value is missing' };
+  if (code === 'P0002') return { status: 422, message: 'Referenced record (for example the X-Device-Id device) was not found' };
+  if (code === '23001') return { status: 422, message: 'Record is still in use and cannot be changed' };
+  if (code === '22P02' || code === '22007' || code === '22008' || code === '22003' || code === '22001') {
+    return { status: 400, message: 'Invalid value in request' };
   }
   if (RETRY_CODES.has(code)) {
     return { status: 503, message: 'The store is busy; please retry the request shortly' };
   }
-  if (BUSINESS_RULE_CODES.has(code)) {
+  // Messages crafted by our own trigger RAISE EXCEPTION carry no table/constraint metadata and
+  // are safe to show. A table CHECK constraint failure ("new row for relation ... violates
+  // check constraint ...") has err.table/err.constraint set and leaks schema details -> generic.
+  if (code === 'P0001' || code === '23514') {
+    if (err.constraint || err.table) return { status: 422, message: 'Request violates a business rule' };
     return { status: 422, message: err.message };
+  }
+  if (BUSINESS_RULE_CODES.has(code)) {
+    return { status: 422, message: 'Request violates a business rule' };
   }
   return null; // unknown -> leave to the handler as a 500
 };

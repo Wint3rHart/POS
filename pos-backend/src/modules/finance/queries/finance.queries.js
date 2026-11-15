@@ -78,8 +78,8 @@ const cashBook = async ({ from, to, limit, offset }) => {
   return { rows, total: t[0].total };
 };
 
-const cashSummary = async (date) => {
-  const { rows } = await query(`SELECT * FROM fn_cash_summary($1)`, [date]);
+const cashSummary = async (date, client) => {
+  const { rows } = await exec(client).query(`SELECT * FROM fn_cash_summary($1)`, [date]);
   return rows[0];
 };
 
@@ -123,8 +123,8 @@ const findDayClosing = async (id) => {
   return rows[0] || null;
 };
 
-const findDayClosingByDate = async (date) => {
-  const { rows } = await query(`SELECT id FROM day_closings WHERE closing_date = $1 AND deleted_at IS NULL`, [date]);
+const findDayClosingByDate = async (date, client) => {
+  const { rows } = await exec(client).query(`SELECT id FROM day_closings WHERE closing_date = $1 AND deleted_at IS NULL`, [date]);
   return rows[0] || null;
 };
 
@@ -145,8 +145,8 @@ const reopenDayClosing = async (id, client) => {
   return rows[0] || null;
 };
 
-const todayShopDate = async () => {
-  const { rows } = await query(`SELECT fn_shop_date(now()) AS d`);
+const todayShopDate = async (client) => {
+  const { rows } = await exec(client).query(`SELECT fn_shop_date(now()) AS d`);
   return rows[0].d;
 };
 

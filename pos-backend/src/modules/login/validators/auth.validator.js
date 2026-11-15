@@ -54,4 +54,5 @@ module.exports = {
   registerSchema,
   changePasswordSchema,
   strongPassword,
+  usernameSchema: username,
 };

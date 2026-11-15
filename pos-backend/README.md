@@ -7,23 +7,56 @@ refresh functions, append-only ledgers) so a client bug cannot corrupt the books
 87 endpoints across 9 resource groups, all RBAC-gated. See the top-level `README.md`
 for the full project overview and quick-look examples.
 
-## Setup
+## Setup (PostgreSQL 14+, Node 18+)
+
+**1. Create the database** (as a Postgres superuser, e.g. `sudo -u postgres psql`):
+```sql
+CREATE USER pos_user WITH PASSWORD 'choose-a-strong-one';
+CREATE DATABASE pos_db OWNER pos_user;
+```
+**2. Install and configure**
 ```bash
 npm install
-cp .env.example .env        # set DATABASE_URL and a REAL JWT_ACCESS_SECRET (>= 32 chars; placeholders are rejected)
-npm run migrate             # applies 001_init_schema.sql + 002_hardening.sql (full schema + review fixes)
-npm run seed:admin          # creates the first admin (owner) from ADMIN_* in .env
-npm run dev                 # http://localhost:5000
+cp .env.example .env
 ```
+Edit `.env`:
+- `DATABASE_URL=postgres://pos_user:choose-a-strong-one@localhost:5432/pos_db`
+- `JWT_ACCESS_SECRET=` output of `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD` — your own strong password (8+ chars, upper, lower, digit). No default is shipped.
+
+**3. Migrate, seed, run**
+```bash
+npm run migrate      # applies 001_init_schema.sql then 002_hardening.sql; expected output: "Migrations up to date."
+npm run seed:admin   # creates the owner account from ADMIN_*
+npm run dev          # http://localhost:5000  (health: GET /api/health)
+```
+Migrations are recorded in `schema_migrations` and run once each, so `npm run migrate` is safe to repeat.
+To start over: `DROP DATABASE pos_db; CREATE DATABASE pos_db OWNER pos_user;` and rerun step 3.
 
 ## Tests
 ```bash
-createdb pos_test
-TEST_DATABASE_URL=postgres://user:pass@localhost:5432/pos_test npm test
+createdb -O pos_user pos_test
+TEST_DATABASE_URL=postgres://pos_user:pw@localhost:5432/pos_test npm test
 ```
-The suite rebuilds the schema of the database it points at, so the name must end in
-`_test`. It covers boot, login, the full trade loop, price/credit enforcement,
-business-rule 4xx mapping, idempotency, day-lock, RBAC, and every report endpoint.
+The suite DROPs and rebuilds the schema of the database it points at, so the name must
+end in `_test` (otherwise it skips itself). It covers boot, login, the full trade loop,
+price/credit enforcement, business-rule 4xx mapping, idempotency (incl. cross-user
+isolation), input validation, concurrency, day-lock, RBAC and every report endpoint.
+
+## Troubleshooting
+- `Invalid environment configuration` — `DATABASE_URL` missing, or `JWT_ACCESS_SECRET` shorter than 32 chars / a placeholder.
+- `password authentication failed` — wrong credentials in `DATABASE_URL`.
+- `Seed failed: ADMIN_PASSWORD: ...` — password too weak; `ADMIN_USERNAME` allows letters, digits, `.`, `_`, `-` only.
+- Cannot log in with the seeded password — a `#` inside an unquoted `.env` value starts a comment and truncates it; wrap the password in double quotes.
+- `relation ... already exists` on migrate — the DB has leftovers from an earlier failed attempt; drop and recreate it (see above).
+- Tests report "skipped" — `TEST_DATABASE_URL` is unset or the DB name does not end in `_test`.
+
+## v1.3.0 — hardening
+- Single `001_init_schema.sql` (duplicate `001_superstore_schema.sql` removed; it broke fresh installs).
+- Idempotency now runs after authentication; keys are scoped per user + path, expiry is enforced and purged hourly.
+- DB error text no longer leaks table/constraint names; malformed device ids and impossible dates return 400, not 500.
+- Day-closing no longer takes a second pool connection inside its transaction (pool exhaustion deadlock under load).
+- Removed legacy duplicate auth code under `src/{controllers,services,queries,validators}`; `npm test` works on Node 22.
 
 ## v1.2.0 — live-DB review fixes
 - `server.js` boot crash (`../config/env` → `./config/env`); `full_name`→`name` in users.
@@ -105,10 +138,3 @@ Send `Authorization: Bearer <accessToken>` on protected routes.
 - Parameterized SQL only; zod validation on all input
 - Permissions via `role_permissions` + `fn_has_permission`; use
   `requirePermission('sale.create')` (etc.) on future routes
-
-## Note on the full kirana schema
-This migration is self-contained. When you bring in the real kirana
-`v2.0.0 + v2.1.0` migrations, they overlap with this one (both define `users`,
-`role_permissions`, etc.). At that point delete `001_init_auth.sql` and run the
-kirana migrations instead — the code here already uses the same table/function
-names, so no app changes will be needed.

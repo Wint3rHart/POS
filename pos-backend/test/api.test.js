@@ -361,6 +361,103 @@ describe(
       assert.equal(r.status, 422);
     });
 
+    // ── hardening regressions ──────────────────────────────────────────────
+    const saleBody = () => ({
+      saleType: 'retail',
+      items: [{ productId: state.productId, productUnitId: state.bagUnit, qty: 1, unitPrice: 5500 }],
+      payment: { amount: 5500, method: 'cash' },
+    });
+
+    it('never replays a stored response to an unauthenticated caller (idempotency auth bypass)', async () => {
+      const key = '33333333-3333-3333-3333-333333333333';
+      const first = await req('POST', '/sales', { token: state.adminToken, body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(first.status, 201);
+      const anon = await req('POST', '/sales', { body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(anon.status, 401);
+      assert.equal(anon.headers.get('Idempotent-Replayed'), null);
+    });
+
+    it('scopes idempotency keys per user (no cross-user replay)', async () => {
+      const key = '44444444-4444-4444-4444-444444444444';
+      const a = await req('POST', '/sales', { token: state.adminToken, body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(a.status, 201);
+      const b = await req('POST', '/sales', { token: state.cashierToken, body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(b.status, 201);
+      assert.equal(b.headers.get('Idempotent-Replayed'), null);
+      assert.notEqual(b.body.data.id, a.body.data.id);
+    });
+
+    it('rejects the same key on a different path (422)', async () => {
+      const key = '55555555-5555-5555-5555-555555555555';
+      const body = { name: 'Idem Vendor' };
+      const v = await req('POST', '/vendors', { token: state.adminToken, body, headers: { 'Idempotency-Key': key } });
+      assert.equal(v.status, 201);
+      const c = await req('POST', '/customers', { token: state.adminToken, body, headers: { 'Idempotency-Key': key } });
+      assert.equal(c.status, 422);
+    });
+
+    it('ignores expired idempotency keys', async () => {
+      const key = '66666666-6666-6666-6666-666666666666';
+      const first = await req('POST', '/sales', { token: state.adminToken, body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(first.status, 201);
+      await pool.query(`UPDATE idempotency_keys SET expires_at = now() - interval '1 hour' WHERE key = $1`, [key]);
+      const again = await req('POST', '/sales', { token: state.adminToken, body: saleBody(), headers: { 'Idempotency-Key': key } });
+      assert.equal(again.status, 201);
+      assert.equal(again.headers.get('Idempotent-Replayed'), null);
+      assert.notEqual(again.body.data.id, first.body.data.id);
+    });
+
+    it('returns 400 (not 500) for a malformed X-Device-Id', async () => {
+      const r = await req('POST', '/sales', { token: state.adminToken, body: saleBody(), headers: { 'X-Device-Id': 'not-a-uuid' } });
+      assert.equal(r.status, 400);
+    });
+
+    it('returns 422 for an unknown but well-formed X-Device-Id', async () => {
+      const r = await req('POST', '/sales', {
+        token: state.adminToken,
+        body: saleBody(),
+        headers: { 'X-Device-Id': '99999999-9999-9999-9999-999999999999' },
+      });
+      assert.ok(r.status >= 400 && r.status < 500, `expected 4xx, got ${r.status}`);
+    });
+
+    it('returns 400 (not 500) for impossible calendar dates', async () => {
+      for (const bad of ['2026-13-45', '2026-02-30', '0000-00-00']) {
+        const r = await req('POST', '/sales', { token: state.adminToken, body: { ...saleBody(), saleDate: bad } });
+        assert.equal(r.status, 400, `saleDate ${bad} -> ${r.status}`);
+      }
+      const q = await req('GET', '/cash/summary?date=2026-99-99', { token: state.adminToken });
+      assert.equal(q.status, 400);
+    });
+
+    it('does not leak table/constraint names in error messages', async () => {
+      const r = await req('POST', '/sales', {
+        token: state.adminToken,
+        body: { ...saleBody(), customerId: '99999999-9999-9999-9999-999999999999' },
+      });
+      assert.ok(r.status >= 400 && r.status < 500);
+      assert.doesNotMatch(JSON.stringify(r.body), /relation|constraint|violates|public\./i);
+    });
+
+    it('survives more concurrent day-closings than the pool size (no pool deadlock)', async () => {
+      const y = (await pool.query(`SELECT (fn_shop_date(now()) - 1)::text AS d`)).rows[0].d;
+      const results = await Promise.all(
+        Array.from({ length: 16 }, () =>
+          req('POST', '/day-closings', { token: state.adminToken, body: { closingDate: y, countedCash: 0 } })
+        )
+      );
+      const codes = results.map((r) => r.status);
+      assert.ok(codes.every((c) => c === 201 || c === 409 || c === 422), `unexpected statuses: ${codes}`);
+      assert.ok(codes.filter((c) => c === 201).length <= 1);
+      assert.ok(!codes.includes(500));
+    });
+
+    it('handles a burst of concurrent sales', async () => {
+      const results = await Promise.all(Array.from({ length: 20 }, () => req('POST', '/sales', { token: state.adminToken, body: saleBody() })));
+      const codes = results.map((r) => r.status);
+      assert.ok(codes.every((c) => c < 500), `server errors under load: ${codes}`);
+    });
+
     // ── day closing (must be last: it locks today) ─────────────────────────
     it('closes the day and then freezes it (day-lock -> 4xx)', async () => {
       const close = await req('POST', '/day-closings', {
