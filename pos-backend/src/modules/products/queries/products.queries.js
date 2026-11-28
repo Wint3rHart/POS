@@ -99,7 +99,7 @@ const findProductById = async (id) => {
 const getProductUnits = async (productId) => {
   const { rows } = await query(
     `SELECT id, product_id, label, unit_type, factor_to_base, barcode,
-            retail_price, wholesale_price, is_default
+            retail_price, wholesale_price, is_default, is_sealed_pack
        FROM product_units
       WHERE product_id = $1 AND deleted_at IS NULL
       ORDER BY is_default DESC, label`,
@@ -119,7 +119,7 @@ const getProductStockSummary = async (productId) => {
 const getProductBatches = async (productId) => {
   const { rows } = await query(
     `SELECT b.id, b.product_id, b.expiry_date, b.received_date, b.unit_cost_base,
-            b.qty_remaining,
+            b.qty_remaining, b.pack_tracking, b.pack_size_base, b.sealed_qty,
             CASE WHEN b.expiry_date IS NULL THEN NULL
                  ELSE b.expiry_date - fn_shop_date(now()) END AS days_left
        FROM stock_batches b
@@ -184,10 +184,10 @@ const softDeleteProduct = async (id, client) => {
 // ── Units ────────────────────────────────────────────────────────────────
 const createUnit = async (u, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO product_units (product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default`,
-    [u.productId, u.label, u.unitType, u.factorToBase, u.barcode || null, u.retailPrice, u.wholesalePrice, u.isDefault]
+    `INSERT INTO product_units (product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default, is_sealed_pack)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default, is_sealed_pack`,
+    [u.productId, u.label, u.unitType, u.factorToBase, u.barcode || null, u.retailPrice, u.wholesalePrice, u.isDefault, !!u.isSealedPack]
   );
   return rows[0];
 };
@@ -203,6 +203,7 @@ const findUnit = async (unitId, client) => {
 const UNIT_PATCH = {
   label: 'label', unitType: 'unit_type', factorToBase: 'factor_to_base', barcode: 'barcode',
   retailPrice: 'retail_price', wholesalePrice: 'wholesale_price', isDefault: 'is_default',
+  isSealedPack: 'is_sealed_pack',
 };
 
 const updateUnit = async (unitId, patch, client) => {
@@ -218,7 +219,7 @@ const updateUnit = async (unitId, patch, client) => {
   }
   if (!sets.length) {
     const { rows } = await exec(client).query(
-      `SELECT id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default
+      `SELECT id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default, is_sealed_pack
          FROM product_units WHERE id = $1 AND deleted_at IS NULL`,
       [unitId]
     );
@@ -228,7 +229,7 @@ const updateUnit = async (unitId, patch, client) => {
   vals.push(unitId);
   const { rows } = await exec(client).query(
     `UPDATE product_units SET ${sets.join(', ')} WHERE id = $${i} AND deleted_at IS NULL
-     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default`,
+     RETURNING id, product_id, label, unit_type, factor_to_base, barcode, retail_price, wholesale_price, is_default, is_sealed_pack`,
     vals
   );
   return rows[0] || null;
@@ -255,17 +256,18 @@ const clearOtherDefaults = async (productId, keepUnitId, client) => {
 // ── Stock ────────────────────────────────────────────────────────────────
 const createBatch = async (b, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_batches (product_id, expiry_date, unit_cost_base)
-     VALUES ($1, $2, $3)
+    `INSERT INTO stock_batches (product_id, expiry_date, unit_cost_base, pack_tracking, pack_size_base)
+     VALUES ($1, $2, $3, $4, $5)
      RETURNING id, product_id, expiry_date, received_date, unit_cost_base, qty_remaining`,
-    [b.productId, b.expiryDate || null, b.unitCostBase]
+    [b.productId, b.expiryDate || null, b.unitCostBase, b.packTracking || 'legacy', b.packSizeBase || null]
   );
   return rows[0];
 };
 
 const getBatch = async (batchId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT id, product_id, expiry_date, received_date, unit_cost_base, qty_remaining
+    `SELECT id, product_id, expiry_date, received_date, unit_cost_base, qty_remaining,
+            pack_tracking, pack_size_base, sealed_qty
        FROM stock_batches WHERE id = $1 AND deleted_at IS NULL`,
     [batchId]
   );
@@ -275,12 +277,33 @@ const getBatch = async (batchId, client) => {
 // Insert a movement; trg_movement_update_batch keeps stock_batches.qty_remaining in sync.
 const createMovement = async (m, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, note, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, movement_type, qty_base, created_at`,
-    [m.productId, m.batchId, m.movementType, m.qty, m.note || null, m.createdBy || null]
+    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, sealed_delta, note, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING id, movement_type, qty_base, sealed_delta, created_at`,
+    [m.productId, m.batchId, m.movementType, m.qty, m.sealedDelta || 0, m.note || null, m.createdBy || null]
   );
   return rows[0];
+};
+
+// Any movement at all? Then changing the product's base unit would silently re-label quantities.
+const productHasStockHistory = async (productId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT EXISTS (SELECT 1 FROM stock_movements WHERE product_id = $1) AS has`,
+    [productId]
+  );
+  return rows[0].has;
+};
+
+// Sealed packs sold/opened first: the earliest-expiry batch that still holds sealed packs.
+const batchesWithSealedPacks = async (productId, batchId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT id, sealed_qty, pack_size_base, qty_remaining FROM stock_batches
+      WHERE product_id = $1 AND deleted_at IS NULL AND sealed_qty > 0
+        AND ($2::uuid IS NULL OR id = $2)
+      ORDER BY expiry_date NULLS LAST, received_date, created_at`,
+    [productId, batchId || null]
+  );
+  return rows;
 };
 
 const lowStock = async () => {
@@ -303,6 +326,6 @@ module.exports = {
   listProducts, findProductById, getProductUnits, getProductStockSummary, getProductBatches,
   createProduct, updateProduct, softDeleteProduct,
   createUnit, findUnit, updateUnit, softDeleteUnit, clearOtherDefaults,
-  createBatch, getBatch, createMovement,
+  createBatch, getBatch, createMovement, productHasStockHistory, batchesWithSealedPacks,
   lowStock, expiringStock,
 };

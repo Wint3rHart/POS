@@ -19,5 +19,6 @@ router.get('/:id/open-purchases', authenticate, requirePermission('vendor.manage
 // Vendor payments (a payment may allocate across this vendor's purchases, or be an unallocated advance).
 router.get('/:id/payments', authenticate, requirePermission('vendor.manage'), validate(v.idParam), controller.listVendorPayments);
 router.post('/:id/payments', authenticate, requirePermission('vendor_payment.create'), validate(v.createPaymentSchema), controller.createPayment);
+router.post('/:id/payments/:paymentId/void', authenticate, requirePermission('payment.void'), validate(v.voidPaymentSchema), controller.voidVendorPayment);
 
 module.exports = router;

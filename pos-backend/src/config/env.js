@@ -15,6 +15,8 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(5000),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DB_SSL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  DB_SSL_REJECT_UNAUTHORIZED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   JWT_ACCESS_SECRET: z
     .string()
     .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters')
@@ -41,7 +43,8 @@ module.exports = {
   nodeEnv: env.NODE_ENV,
   isProd: env.NODE_ENV === 'production',
   port: env.PORT,
-  db: { url: env.DATABASE_URL, ssl: env.DB_SSL },
+  db: { url: env.DATABASE_URL, ssl: env.DB_SSL, sslRejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED },
+  trustProxy: env.TRUST_PROXY,
   jwt: {
     accessSecret: env.JWT_ACCESS_SECRET,
     accessExpiresIn: env.JWT_ACCESS_EXPIRES_IN,

@@ -68,7 +68,7 @@ const createSaleSchema = z.object({
   body: z.object({
     // customerId omitted/null = walk-in sale (must be paid in full)
     customerId: uuid.nullable().optional(),
-    saleType: z.enum(['retail', 'wholesale']).optional().default('retail'),
+    saleType: z.enum(['retail', 'wholesale']).optional(), // omitted = customer's default tier
     saleDate: dateStr.optional(),
     discount: z.number().min(0).optional().default(0), // header-level discount
     isTaxInvoice: z.boolean().optional().default(false), // formal invoice w/ NTN
@@ -124,10 +124,21 @@ const createPaymentSchema = z.object({
   }),
 });
 
+const voidPaymentSchema = z.object({
+  params: z.object({ id: uuid, paymentId: uuid }),
+  body: z.object({ reason: z.string().trim().min(1, 'reason is required').max(300) }),
+});
+
+const customerPriceParams = z.object({ params: z.object({ id: uuid, unitId: uuid }) });
+const setCustomerPriceSchema = z.object({
+  params: z.object({ id: uuid, unitId: uuid }),
+  body: z.object({ specialPrice: z.number().min(0) }),
+});
+
 const idParam = z.object({ params: z.object({ id: uuid }) });
 
 module.exports = {
   createCustomerSchema, updateCustomerSchema, listCustomersSchema,
   createSaleSchema, updateSaleSchema, voidSaleSchema, listSalesSchema,
-  createPaymentSchema, idParam,
+  createPaymentSchema, idParam, voidPaymentSchema, customerPriceParams, setCustomerPriceSchema,
 };

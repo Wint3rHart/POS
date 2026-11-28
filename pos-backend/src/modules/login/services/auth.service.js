@@ -8,7 +8,9 @@ const passwordService = require('./password.service');
 const tokenService = require('./token.service');
 const ApiError = require('../../../utils/ApiError');
 
-const INVALID_CREDENTIALS = 'Invalid username or password';
+// One message for every failure (unknown user, wrong password, locked) so login cannot be used
+// to discover which usernames exist.
+const INVALID_CREDENTIALS = 'Invalid username or password, or the account is temporarily locked';
 
 const toPublicUser = (u) => ({
   id: u.id,
@@ -56,7 +58,8 @@ const login = async ({ username, password }, meta) => {
   }
 
   if (user.locked_until && new Date(user.locked_until) > new Date()) {
-    throw ApiError.locked('Account temporarily locked due to too many failed attempts. Try again later.');
+    await passwordService.verifyDummy(password); // same timing as any other failure
+    throw ApiError.unauthorized(INVALID_CREDENTIALS);
   }
 
   const ok = await passwordService.verify(user.password_hash, password);
@@ -140,18 +143,41 @@ const createUser = async ({ fullName, username, password, role, mustChangePasswo
   if (existing) throw ApiError.conflict('Username already taken');
 
   const passwordHash = await passwordService.hash(password);
-  const user = await userQueries.create({ fullName, username, passwordHash, role });
-
-  if (mustChangePassword) {
-    // Force the new staff member to set their own password on first login.
-    const { query } = require('../../../config/db');
-    await query(
-      `UPDATE user_security SET must_change_password = TRUE WHERE user_id = $1`,
-      [user.id]
-    );
-  }
-
+  // The must_change_password flag is written inside the create transaction.
+  const user = await userQueries.create({ fullName, username, passwordHash, role, mustChangePassword });
   return toPublicUser(user);
+};
+
+const listUsers = async () => {
+  const rows = await userQueries.list();
+  return rows.map((u) => ({
+    ...toPublicUser(u),
+    mustChangePassword: !!u.must_change_password,
+    lockedUntil: u.locked_until,
+  }));
+};
+
+/** Admin: switch an account on/off. Switching off kills every session at once. */
+const setUserActive = async (actorId, id, isActive) => {
+  if (actorId === id && !isActive) throw ApiError.badRequest('You cannot deactivate your own account');
+  const user = await withWriteTx(async (client) => {
+    const u = await userQueries.setActive(id, isActive, client);
+    if (u && !isActive) await sessionQueries.revokeAllForUser(id, client);
+    return u;
+  });
+  if (!user) throw ApiError.notFound('User not found');
+  return toPublicUser(user);
+};
+
+/** Admin: set a temporary password; the user must change it at next login. */
+const resetUserPassword = async (id, newPassword) => {
+  const user = await userQueries.findById(id);
+  if (!user) throw ApiError.notFound('User not found');
+  const hash = await passwordService.hash(newPassword);
+  await withWriteTx(async (client) => {
+    await userQueries.adminResetPassword(id, hash, client);
+    await sessionQueries.revokeAllForUser(id, client);
+  });
 };
 
 const changePassword = async (userId, { currentPassword, newPassword }) => {
@@ -168,4 +194,4 @@ const changePassword = async (userId, { currentPassword, newPassword }) => {
   });
 };
 
-module.exports = { login, refresh, logout, getProfile, createUser, changePassword };
+module.exports = { login, refresh, logout, getProfile, createUser, changePassword, listUsers, setUserActive, resetUserPassword };

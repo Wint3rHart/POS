@@ -14,7 +14,7 @@ const PUBLIC_COLUMNS = `id, name, username, role, is_active, last_login_at, crea
 const findByUsername = async (username, client) => {
   const { rows } = await exec(client).query(
     `SELECT u.*,
-            s.failed_login_count, s.last_failed_at, s.locked_until, s.must_change_password
+            s.failed_login_count, s.last_failed_at, s.locked_until, s.must_change_password, s.password_changed_at
        FROM users u
        LEFT JOIN user_security s ON s.user_id = u.id
       WHERE lower(u.username) = lower($1) AND u.deleted_at IS NULL
@@ -28,7 +28,7 @@ const findByUsername = async (username, client) => {
 const findById = async (id, client) => {
   const { rows } = await exec(client).query(
     `SELECT u.*,
-            s.failed_login_count, s.last_failed_at, s.locked_until, s.must_change_password
+            s.failed_login_count, s.last_failed_at, s.locked_until, s.must_change_password, s.password_changed_at
        FROM users u
        LEFT JOIN user_security s ON s.user_id = u.id
       WHERE u.id = $1 AND u.deleted_at IS NULL
@@ -42,7 +42,7 @@ const findById = async (id, client) => {
  * Create a user AND their user_security row, atomically inside a write
  * transaction (takes the advisory lock via withWriteTx). Returns the user.
  */
-const create = async ({ fullName, username, passwordHash, role }) =>
+const create = async ({ fullName, username, passwordHash, role, mustChangePassword = false }) =>
   withWriteTx(async (client) => {
     const { rows } = await client.query(
       `INSERT INTO users (name, username, password_hash, role)
@@ -51,7 +51,8 @@ const create = async ({ fullName, username, passwordHash, role }) =>
       [fullName, username, passwordHash, role]
     );
     const user = rows[0];
-    await client.query(`INSERT INTO user_security (user_id) VALUES ($1)`, [user.id]);
+    // must_change_password is set in the SAME transaction: the account can never exist without the flag.
+    await client.query(`INSERT INTO user_security (user_id, must_change_password) VALUES ($1, $2)`, [user.id, !!mustChangePassword]);
     return user;
   });
 
@@ -96,7 +97,41 @@ const updatePassword = async (id, passwordHash, client) => {
   );
 };
 
+/** All (non-deleted) staff accounts, newest first. Never returns password hashes. */
+const list = async () => {
+  const { rows } = await exec().query(
+    `SELECT ${PUBLIC_COLUMNS.split(',').map((c) => 'u.' + c.trim()).join(', ')},
+            s.must_change_password, s.locked_until
+       FROM users u LEFT JOIN user_security s ON s.user_id = u.id
+      WHERE u.deleted_at IS NULL
+      ORDER BY u.created_at DESC`
+  );
+  return rows;
+};
+
+const setActive = async (id, isActive, client) => {
+  const { rows } = await exec(client).query(
+    `UPDATE users SET is_active = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING ${PUBLIC_COLUMNS}`,
+    [id, isActive]
+  );
+  return rows[0] || null;
+};
+
+/** Admin reset: new hash, force a change at next login, clear any lockout. */
+const adminResetPassword = async (id, passwordHash, client) => {
+  await exec(client).query(`UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`, [id, passwordHash]);
+  await exec(client).query(
+    `UPDATE user_security
+        SET password_changed_at = now(), must_change_password = TRUE, failed_login_count = 0, locked_until = NULL
+      WHERE user_id = $1`,
+    [id]
+  );
+};
+
 module.exports = {
+  list,
+  setActive,
+  adminResetPassword,
   findByUsername,
   findById,
   create,

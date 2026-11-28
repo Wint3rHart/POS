@@ -7,7 +7,12 @@ const ApiError = require('../../../utils/ApiError');
 
 const signAccessToken = (user) =>
   jwt.sign(
-    { role: user.role, username: user.username },
+    {
+      role: user.role,
+      username: user.username,
+      // pca = when the password was last changed. authenticate() rejects the token once it no longer matches.
+      pca: user.password_changed_at ? new Date(user.password_changed_at).getTime() : null,
+    },
     config.jwt.accessSecret,
     {
       algorithm: 'HS256',

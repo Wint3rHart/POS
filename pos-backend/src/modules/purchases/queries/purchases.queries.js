@@ -202,7 +202,7 @@ const voidPurchase = async (id, userId, reason, client) => {
 // ── Purchase items + stock ───────────────────────────────────────────────
 const findProductUnit = async (unitId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT u.factor_to_base, u.product_id, u.label, p.track_expiry, p.base_unit, p.name AS product_name
+    `SELECT u.factor_to_base, u.is_sealed_pack, u.product_id, u.label, p.track_expiry, p.base_unit, p.name AS product_name
        FROM product_units u JOIN products p ON p.id = u.product_id
       WHERE u.id = $1 AND u.deleted_at IS NULL AND p.deleted_at IS NULL`,
     [unitId]
@@ -222,9 +222,9 @@ const insertPurchaseItem = async (it, client) => {
 
 const insertStockBatch = async (b, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_batches (product_id, purchase_item_id, expiry_date, unit_cost_base)
-     VALUES ($1, $2, $3, $4) RETURNING id`,
-    [b.productId, b.purchaseItemId, b.expiryDate || null, b.unitCostBase]
+    `INSERT INTO stock_batches (product_id, purchase_item_id, expiry_date, unit_cost_base, pack_tracking, pack_size_base)
+     VALUES ($1, $2, $3, $4, 'tracked', $5) RETURNING id`,
+    [b.productId, b.purchaseItemId, b.expiryDate || null, b.unitCostBase, b.packSizeBase || null]
   );
   return rows[0];
 };
@@ -232,9 +232,9 @@ const insertStockBatch = async (b, client) => {
 // The 'purchase' movement; trg_movement_update_batch adds it to the batch cache.
 const insertPurchaseMovement = async (m, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, purchase_item_id, note, created_by)
-     VALUES ($1, $2, 'purchase', $3, $4, $5, $6) RETURNING id`,
-    [m.productId, m.batchId, m.qtyBase, m.purchaseItemId, m.note || null, m.createdBy || null]
+    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, sealed_delta, purchase_item_id, note, created_by)
+     VALUES ($1, $2, 'purchase', $3, $4, $5, $6, $7) RETURNING id`,
+    [m.productId, m.batchId, m.qtyBase, m.sealedDelta || 0, m.purchaseItemId, m.note || null, m.createdBy || null]
   );
   return rows[0];
 };
@@ -312,7 +312,19 @@ const listVendorPayments = async (vendorId) => {
   return rows;
 };
 
+const voidVendorPayment = async (vendorId, paymentId, userId, reason, client) => {
+  const { rows } = await exec(client).query(
+    `UPDATE vendor_payments
+        SET status='void', voided_at=now(), voided_by=$3, void_reason=$4, updated_at=now()
+      WHERE id=$2 AND vendor_id=$1 AND status='active' AND deleted_at IS NULL
+      RETURNING id, payment_no`,
+    [vendorId, paymentId, userId, reason]
+  );
+  return rows[0] || null;
+};
+
 module.exports = {
+  voidVendorPayment,
   nextPurchaseNo, nextPaymentNo,
   listVendors, findVendor, createVendor, updateVendor, softDeleteVendor, insertVendorOpeningBalance,
   vendorLedger, vendorOpenPurchases,

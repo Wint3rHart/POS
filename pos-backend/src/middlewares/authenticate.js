@@ -17,6 +17,20 @@ module.exports = asyncHandler(async (req, res, next) => {
   const user = await userQueries.findById(payload.sub);
   if (!user || !user.is_active) throw ApiError.unauthorized('Account unavailable');
 
+  // A password change / admin reset invalidates access tokens issued before it.
+  if (user.password_changed_at && payload.pca !== undefined && payload.pca !== new Date(user.password_changed_at).getTime()) {
+    throw ApiError.unauthorized('Session expired; please log in again');
+  }
+
+  // Forced first-login password change: until it is done, only these endpoints work.
+  if (user.must_change_password) {
+    const path = (req.baseUrl + req.path).replace(/\/+$/, '');
+    const allowed = ['/api/auth/change-password', '/api/auth/me', '/api/auth/logout'];
+    if (!allowed.includes(path)) {
+      throw ApiError.forbidden('You must change your password before using the system (POST /api/auth/change-password)');
+    }
+  }
+
   req.user = { id: user.id, username: user.username, role: user.role };
   next();
 });

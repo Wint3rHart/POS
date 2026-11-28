@@ -12,6 +12,8 @@
 // payment / cash_adjustment row is created here.
 
 const { withWriteTx } = require('../../../config/db');
+const { allocateOut, isWhole } = require('../../../services/stockAllocator');
+const sq = require('../../../queries/stock.queries');
 const q = require('../queries/returns.queries');
 const ApiError = require('../../../utils/ApiError');
 
@@ -84,6 +86,11 @@ const createSaleReturn = async (body, userId) =>
     if (body.refundMode === 'account_credit' && !body.customerId) {
       throw ApiError.badRequest('An account-credit return needs a customer');
     }
+    // A return that points at no original sale has no quantity cap (trg_check_return_qty
+    // skips it), so only a manager (price.manage) may post one.
+    if (!body.saleId && !(await q.hasPermission(userId, 'price.manage', client))) {
+      throw ApiError.forbidden('A sale return must reference the original sale (saleId); returns without an invoice need manager approval');
+    }
     let sale = null;
     if (body.saleId) {
       sale = await q.findSale(body.saleId, client);
@@ -140,16 +147,26 @@ const createSaleReturn = async (body, userId) =>
           if (!batch) throw ApiError.badRequest(`Batch ${it.batchId} not found`);
           if (batch.product_id !== it.productId) throw ApiError.badRequest('The batch belongs to a different product');
         } else {
-          batch = await q.oldestBatchForProduct(it.productId, client);
+          batch = await sq.pickReturnBatch(it.productId, unit.is_sealed_pack ? Number(unit.factor_to_base) : null, client);
           if (!batch) {
             // No batch at all (product fully sold out) -> open a fresh return lot.
+            // Expiry-tracked products must carry an expiry date on every batch (trg_batch_expiry),
+            // so the caller has to supply one when a brand-new lot has to be opened.
+            if ((await q.productTracksExpiry(it.productId, client)) && !it.expiryDate) {
+              throw ApiError.badRequest(`"${unit.product_name}" tracks expiry and has no stock batch: send expiryDate for this return line (or pass batchId)`);
+            }
             const cost = await q.returnBatchCost(it.productId, client);
-            batch = await q.createReturnBatch({ productId: it.productId, unitCostBase: cost }, client);
+            batch = await q.createReturnBatch({ productId: it.productId, unitCostBase: cost, expiryDate: it.expiryDate, packSizeBase: unit.is_sealed_pack ? Number(unit.factor_to_base) : null }, client);
           }
         }
-        // Single positive movement back into the chosen batch.
+        // A returned sealed pack goes back as a sealed pack when the batch holds packs of the same size;
+        // everything else (loose kg / bottles, mismatched sizes, old batches) comes back as loose quantity.
+        const sealedBack =
+          unit.is_sealed_pack && isWhole(Number(it.qty)) && batch.pack_tracking === 'tracked' &&
+          r3(Number(batch.pack_size_base)) === r3(Number(unit.factor_to_base))
+            ? Math.round(Number(it.qty)) : 0;
         await q.insertSaleReturnMovement(
-          { productId: it.productId, batchId: batch.id, qtyBase: qtyBase, saleReturnItemId: item.id, note: `return ${returnNo}`, createdBy: userId },
+          { productId: it.productId, batchId: batch.id, qtyBase: qtyBase, sealedDelta: sealedBack, saleReturnItemId: item.id, note: `return ${returnNo}`, createdBy: userId },
           client
         );
       }
@@ -222,6 +239,10 @@ const createPurchaseReturn = async (body, userId) =>
       }
     }
 
+    if (!body.purchaseId && !(await q.hasPermission(userId, 'price.manage', client))) {
+      throw ApiError.forbidden('A purchase return must reference the original purchase (purchaseId); returns without a bill need manager approval');
+    }
+
     const returnNo = await q.nextPurchaseReturnNo(client);
     const ret = await q.insertPurchaseReturn(
       {
@@ -254,38 +275,18 @@ const createPurchaseReturn = async (body, userId) =>
         client
       );
 
-      // Deduct qty_base FEFO across batches (negative 'purchase_return' movements).
+      // Take the goods out FEFO across batches (negative 'purchase_return' movements); sealed packs
+      // are consumed for pack units and opened for loose units (see services/stockAllocator.js).
       const qtyBase = r3(Number(item.qty_base));
-      const batches = it.batchId
-        ? await (async () => {
-            const b = await q.findBatch(it.batchId, client);
-            if (!b) throw ApiError.badRequest(`Batch ${it.batchId} not found`);
-            if (b.product_id !== it.productId) throw ApiError.badRequest('The batch belongs to a different product');
-            return [b];
-          })()
-        : await q.fifoBatchesForReturn(it.productId, client);
-
-      const available = r3(batches.reduce((s, b) => s + Number(b.qty_remaining), 0));
-      if (available < qtyBase) {
-        throw ApiError.badRequest(
-          `Insufficient stock to return "${unit.product_name}": need ${qtyBase} ${unit.base_unit}, only ${available} ${unit.base_unit} on hand`
-        );
+      if (it.batchId) {
+        const b = await q.findBatch(it.batchId, client);
+        if (!b) throw ApiError.badRequest(`Batch ${it.batchId} not found`);
+        if (b.product_id !== it.productId) throw ApiError.badRequest('The batch belongs to a different product');
       }
-
-      let need = qtyBase;
-      const used = [];
-      for (const b of batches) {
-        if (need <= 0) break;
-        const have = r3(Number(b.qty_remaining));
-        if (have <= 0) continue;
-        const take = Math.min(have, need);
-        await q.insertPurchaseReturnMovement(
-          { productId: it.productId, batchId: b.id, qtyBase: -take, purchaseReturnItemId: item.id, note: `return ${returnNo}`, createdBy: userId },
-          client
-        );
-        used.push({ batchId: b.id, qty: take, unitCostBase: Number(b.unit_cost_base), expiryDate: b.expiry_date });
-        need = r3(need - take);
-      }
+      const { deductions: used } = await allocateOut({
+        client, productId: it.productId, unit, qty: Number(it.qty), qtyBase, kind: 'purchase_return',
+        itemId: item.id, note: `return ${returnNo}`, userId, batchId: it.batchId || null,
+      });
 
       items.push({
         id: item.id,

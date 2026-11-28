@@ -17,12 +17,15 @@ const updateCategorySchema = z.object({
 });
 
 // ── Products ─────────────────────────────────────────────────────────────
-const baseUnit = z.enum(['kg', 'piece']);
+const baseUnit = z.enum(['kg', 'litre', 'piece']);
+const unitType = z.enum(['kg', 'litre', 'bag', 'carton', 'box', 'packet', 'tin', 'bottle', 'piece']);
 
 const unitBody = z.object({
   label: z.string().trim().min(1).max(60),
-  unitType: z.enum(['kg', 'bag', 'carton', 'piece']),
+  unitType: unitType,
   factorToBase: z.number().positive('factorToBase must be > 0'),
+  // true = a physically sealed bag/carton/box. Omitted: bag, carton and box default to true when factor > 1.
+  isSealedPack: z.boolean().optional(),
   barcode: z.string().trim().max(60).optional(),
   retailPrice: z.number().min(0).optional().default(0),
   wholesalePrice: z.number().min(0).optional().default(0),
@@ -67,8 +70,9 @@ const updateUnitSchema = z.object({
   params: z.object({ id: uuid, unitId: uuid }),
   body: z.object({
     label: z.string().trim().min(1).max(60).optional(),
-    unitType: z.enum(['kg', 'bag', 'carton', 'piece']).optional(),
+    unitType: unitType.optional(),
     factorToBase: z.number().positive().optional(),
+    isSealedPack: z.boolean().optional(),
     barcode: z.string().trim().max(60).optional().nullable(),
     retailPrice: z.number().min(0).optional(),
     wholesalePrice: z.number().min(0).optional(),
@@ -79,20 +83,43 @@ const updateUnitSchema = z.object({
 // ── Stock ────────────────────────────────────────────────────────────────
 const openingStockSchema = z.object({
   params: z.object({ id: uuid }),
-  body: z.object({
-    qty: z.number().positive('qty must be > 0 (opening stock is always an addition)'),
-    unitCostBase: z.number().min(0),
-    expiryDate: dateStr.optional(),
-    note: z.string().trim().max(200).optional(),
-  }),
+  body: z
+    .object({
+      qty: z.number().positive('qty must be > 0 (opening stock is always an addition)'),
+      // Preferred: say WHICH unit the quantity is in (e.g. 10 x "50 kg bag") and the cost of ONE such unit.
+      productUnitId: uuid.optional(),
+      unitCost: z.number().min(0).optional(),
+      // Legacy form: quantity and cost in base units, stored as an unclassified (no sealed count) batch.
+      unitCostBase: z.number().min(0).optional(),
+      expiryDate: dateStr.optional(),
+      note: z.string().trim().max(200).optional(),
+    })
+    .refine((b) => (b.productUnitId ? b.unitCost !== undefined : b.unitCostBase !== undefined), {
+      message: 'send productUnitId + unitCost (cost of one unit), or unitCostBase (cost per base unit)',
+    }),
 });
 
 const adjustStockSchema = z.object({
   params: z.object({ id: uuid }),
+  body: z
+    .object({
+      batchId: uuid,
+      delta: z.number().optional().default(0), // change in base units (loose + packs together)
+      sealedDelta: z.number().int().optional().default(0), // change in sealed packs (when counting cartons/bags)
+      reason: z.string().trim().min(1).max(200),
+    })
+    .refine((b) => b.delta !== 0 || b.sealedDelta !== 0, {
+      message: 'delta or sealedDelta must be non-zero (positive adds, negative removes)',
+    }),
+});
+
+// Open (break) sealed bags / cartons so their contents can be sold loose.
+const openPackSchema = z.object({
+  params: z.object({ id: uuid }),
   body: z.object({
-    batchId: uuid,
-    delta: z.number().refine((v) => v !== 0, 'delta must be non-zero (positive adds, negative removes)'),
-    reason: z.string().trim().min(1).max(200),
+    batchId: uuid.optional(), // omitted: the earliest-expiry batch that still has sealed packs
+    packs: z.number().int().min(1).max(1000).optional().default(1),
+    note: z.string().trim().max(200).optional(),
   }),
 });
 
@@ -118,6 +145,7 @@ module.exports = {
   updateUnitSchema,
   openingStockSchema,
   adjustStockSchema,
+  openPackSchema,
   listProductsSchema,
   idParam,
 };

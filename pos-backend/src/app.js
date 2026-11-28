@@ -12,7 +12,9 @@ const routes = require('./routes');
 
 const app = express();
 
-app.set('trust proxy', 1); // behind a cloud proxy / load balancer
+// Number of proxy hops in front of the app (TRUST_PROXY, default 1). Use 0 if the API is exposed directly,
+// otherwise clients could spoof X-Forwarded-For and dodge the login rate limit.
+app.set('trust proxy', config.trustProxy);
 app.disable('x-powered-by');
 
 app.use(helmet());

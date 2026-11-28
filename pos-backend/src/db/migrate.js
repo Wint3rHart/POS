@@ -16,6 +16,14 @@ const { pool } = require('../config/db');
       )`);
     const { rows } = await client.query('SELECT name FROM schema_migrations');
     const applied = new Set(rows.map((r) => r.name));
+    // 001_superstore_schema.sql was an older copy of the same baseline. A database that recorded
+    // that name already has the baseline, so 001_init_schema.sql must not be applied on top of it.
+   // The two 001_ files are the same baseline under different names.
+// If either was recorded, treat both as applied.
+if (applied.has('001_superstore_schema.sql') || applied.has('001_init_schema.sql')) {
+  applied.add('001_superstore_schema.sql');
+  applied.add('001_init_schema.sql');
+}
 
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
     for (const file of files) {

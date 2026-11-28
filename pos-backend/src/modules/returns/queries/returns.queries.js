@@ -24,7 +24,7 @@ const nextPurchaseReturnNo = (client) => nextDocNo('purchase_return', client);
 // ── shared catalog lookup ─────────────────────────────────────────────────
 const findProductUnit = async (unitId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT u.factor_to_base, u.product_id, u.label, p.base_unit, p.name AS product_name
+    `SELECT u.factor_to_base, u.is_sealed_pack, u.product_id, u.label, p.base_unit, p.name AS product_name
        FROM product_units u JOIN products p ON p.id = u.product_id
       WHERE u.id = $1 AND u.deleted_at IS NULL AND p.deleted_at IS NULL`,
     [unitId]
@@ -120,7 +120,7 @@ const oldestBatchForProduct = async (productId, client) => {
 
 const findBatch = async (batchId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT id, product_id, expiry_date, unit_cost_base FROM stock_batches WHERE id = $1 AND deleted_at IS NULL`, [batchId]
+    `SELECT id, product_id, expiry_date, unit_cost_base, pack_tracking, pack_size_base FROM stock_batches WHERE id = $1 AND deleted_at IS NULL`, [batchId]
   );
   return rows[0] || null;
 };
@@ -140,20 +140,20 @@ const returnBatchCost = async (productId, client) => {
   return Number(rows[0].cost);
 };
 
-const createReturnBatch = async ({ productId, unitCostBase, expiryDate }, client) => {
+const createReturnBatch = async ({ productId, unitCostBase, expiryDate, packSizeBase }, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_batches (product_id, purchase_item_id, expiry_date, received_date, unit_cost_base)
-     VALUES ($1, NULL, $2, fn_shop_date(now()), $3) RETURNING id`,
-    [productId, expiryDate || null, unitCostBase]
+    `INSERT INTO stock_batches (product_id, purchase_item_id, expiry_date, received_date, unit_cost_base, pack_tracking, pack_size_base)
+     VALUES ($1, NULL, $2, fn_shop_date(now()), $3, 'tracked', $4) RETURNING id, pack_tracking, pack_size_base`,
+    [productId, expiryDate || null, unitCostBase, packSizeBase || null]
   );
   return rows[0];
 };
 
 const insertSaleReturnMovement = async (m, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, sale_return_item_id, note, created_by)
-     VALUES ($1, $2, 'sale_return', $3, $4, $5, $6) RETURNING id`,
-    [m.productId, m.batchId, m.qtyBase, m.saleReturnItemId, m.note || null, m.createdBy || null]
+    `INSERT INTO stock_movements (product_id, batch_id, movement_type, qty_base, sealed_delta, sale_return_item_id, note, created_by)
+     VALUES ($1, $2, 'sale_return', $3, $4, $5, $6, $7) RETURNING id`,
+    [m.productId, m.batchId, m.qtyBase, m.sealedDelta || 0, m.saleReturnItemId, m.note || null, m.createdBy || null]
   );
   return rows[0];
 };
@@ -265,7 +265,18 @@ const getPurchaseReturnItems = async (returnId) => {
   return rows;
 };
 
+const hasPermission = async (userId, perm, client) => {
+  const { rows } = await exec(client).query('SELECT fn_has_permission($1, $2) AS ok', [userId, perm]);
+  return !!(rows[0] && rows[0].ok);
+};
+
+const productTracksExpiry = async (productId, client) => {
+  const { rows } = await exec(client).query('SELECT track_expiry FROM products WHERE id = $1', [productId]);
+  return !!(rows[0] && rows[0].track_expiry);
+};
+
 module.exports = {
+  hasPermission, productTracksExpiry,
   nextSaleReturnNo, nextPurchaseReturnNo, findProductUnit, findSale, findPurchase,
   insertSaleReturn, findSaleReturn, listSaleReturns, voidSaleReturn,
   insertSaleReturnItem, oldestBatchForProduct, findBatch, returnBatchCost, createReturnBatch,

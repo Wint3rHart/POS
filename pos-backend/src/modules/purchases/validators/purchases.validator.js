@@ -116,10 +116,15 @@ const createPaymentSchema = z.object({
   }),
 });
 
+const voidPaymentSchema = z.object({
+  params: z.object({ id: uuid, paymentId: uuid }),
+  body: z.object({ reason: z.string().trim().min(1, 'reason is required').max(300) }),
+});
+
 const idParam = z.object({ params: z.object({ id: uuid }) });
 
 module.exports = {
   createVendorSchema, updateVendorSchema, listVendorsSchema,
   createPurchaseSchema, updatePurchaseSchema, voidPurchaseSchema, listPurchasesSchema,
-  createPaymentSchema, idParam,
+  createPaymentSchema, idParam, voidPaymentSchema,
 };

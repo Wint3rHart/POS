@@ -19,5 +19,11 @@ router.get('/:id/open-sales', authenticate, requirePermission('customer.view'), 
 // Customer payments (a payment may allocate across this customer's sales, or be an unallocated advance).
 router.get('/:id/payments', authenticate, requirePermission('customer.view'), validate(v.idParam), controller.listCustomerPayments);
 router.post('/:id/payments', authenticate, requirePermission('customer_payment.create'), validate(v.createPaymentSchema), controller.createPayment);
+router.post('/:id/payments/:paymentId/void', authenticate, requirePermission('payment.void'), validate(v.voidPaymentSchema), controller.voidCustomerPayment);
+
+// Customer special prices (used at sale time by findSpecialPrice).
+router.get('/:id/prices', authenticate, requirePermission('customer.view'), validate(v.idParam), controller.listCustomerPrices);
+router.put('/:id/prices/:unitId', authenticate, requirePermission('price.manage'), validate(v.setCustomerPriceSchema), controller.setCustomerPrice);
+router.delete('/:id/prices/:unitId', authenticate, requirePermission('price.manage'), validate(v.customerPriceParams), controller.removeCustomerPrice);
 
 module.exports = router;

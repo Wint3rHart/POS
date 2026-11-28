@@ -40,7 +40,7 @@ const listCustomers = async ({ q, customerType, isActive, limit, offset }) => {
   const whereSql = where.join(' AND ');
   const { rows } = await query(
     `SELECT c.id, c.name, c.business_name, c.customer_type, c.phone, c.city, c.ntn,
-            c.default_price_tier, c.credit_limit, c.is_active, c.created_at,
+            c.default_price_tier, c.default_discount_pct, c.credit_limit, c.is_active, c.created_at,
             COALESCE(b.balance, 0) AS balance
        FROM customers c LEFT JOIN v_customer_balances b ON b.customer_id = c.id
       WHERE ${whereSql}
@@ -61,6 +61,7 @@ const findCustomer = async (id, client) => {
   );
   return rows[0] || null;
 };
+
 
 const createCustomer = async (c, client) => {
   const { rows } = await exec(client).query(
@@ -130,12 +131,19 @@ const customerLedger = async (customerId) => {
 
 const customerOpenSales = async (customerId) => {
   const { rows } = await query(
-    `SELECT id, invoice_no, sale_type, sale_date, total, paid_amount,
-            (total - paid_amount) AS outstanding,
-            (fn_shop_date(now()) - fn_shop_date(sale_date)) AS age_days
-       FROM sales
-      WHERE customer_id = $1 AND status = 'active' AND deleted_at IS NULL AND paid_amount < total
-      ORDER BY sale_date`,
+    `SELECT s.id, s.invoice_no, s.sale_type, s.sale_date, s.total, s.paid_amount,
+            COALESCE(r.returned, 0)::numeric(14,2) AS returned,
+            (s.total - s.paid_amount - COALESCE(r.returned, 0))::numeric(14,2) AS outstanding,
+            (fn_shop_date(now()) - fn_shop_date(s.sale_date)) AS age_days
+       FROM sales s
+       LEFT JOIN (SELECT sale_id, SUM(total) AS returned
+                    FROM sale_returns
+                   WHERE status = 'active' AND deleted_at IS NULL
+                     AND refund_mode = 'account_credit' AND sale_id IS NOT NULL
+                   GROUP BY sale_id) r ON r.sale_id = s.id
+      WHERE s.customer_id = $1 AND s.status = 'active' AND s.deleted_at IS NULL
+        AND s.total - s.paid_amount - COALESCE(r.returned, 0) > 0
+      ORDER BY s.sale_date`,
     [customerId]
   );
   return rows;
@@ -222,7 +230,7 @@ const voidSale = async (id, userId, reason, client) => {
 // ── Sale items + stock deduction ─────────────────────────────────────────
 const findProductUnit = async (unitId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT u.factor_to_base, u.product_id, u.label, u.retail_price, u.wholesale_price,
+    `SELECT u.factor_to_base, u.is_sealed_pack, u.product_id, u.label, u.retail_price, u.wholesale_price,
             p.base_unit, p.name AS product_name
        FROM product_units u JOIN products p ON p.id = u.product_id
       WHERE u.id = $1 AND u.deleted_at IS NULL AND p.deleted_at IS NULL`,
@@ -295,11 +303,11 @@ const getSaleItemsWithProfit = async (saleId) => {
   const { rows } = await query(
     `SELECT si.id, si.product_id, pr.name AS product_name, si.product_unit_id, pu.label AS unit_label,
             si.qty, si.factor_to_base, si.qty_base, si.unit_price, si.discount AS line_discount, si.line_total,
-            COALESCE(pr.cost, 0) AS cost, COALESCE(pr.profit, 0) AS profit
+            COALESCE(sip.cost, 0) AS cost, COALESCE(sip.profit, 0) AS profit
        FROM sale_items si
        JOIN products pr ON pr.id = si.product_id
        LEFT JOIN product_units pu ON pu.id = si.product_unit_id
-       LEFT JOIN v_sale_item_profit pr ON pr.sale_item_id = si.id
+       LEFT JOIN v_sale_item_profit sip ON sip.sale_item_id = si.id
       WHERE si.sale_id = $1 AND si.deleted_at IS NULL
       ORDER BY si.created_at`,
     [saleId]
@@ -348,7 +356,55 @@ const getSaleForPayment = async (saleId, customerId, client) => {
   return rows[0] || null;
 };
 
+// ── Customer special prices ──────────────────────────────────────────────
+const listCustomerPrices = async (customerId) => {
+  const { rows } = await query(
+    `SELECT cp.*, pu.label AS unit_label, p.name AS product_name
+       FROM customer_prices cp
+       JOIN product_units pu ON pu.id = cp.product_unit_id
+       JOIN products p ON p.id = pu.product_id
+      WHERE cp.customer_id = $1 AND cp.deleted_at IS NULL
+      ORDER BY p.name, pu.label`,
+    [customerId]
+  );
+  return rows;
+};
+
+const upsertCustomerPrice = async (customerId, unitId, price, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO customer_prices (customer_id, product_unit_id, special_price)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (customer_id, product_unit_id)
+     DO UPDATE SET special_price = EXCLUDED.special_price, deleted_at = NULL, updated_at = now()
+     RETURNING customer_id, product_unit_id, special_price`,
+    [customerId, unitId, price]
+  );
+  return rows[0];
+};
+
+const deleteCustomerPrice = async (customerId, unitId, client) => {
+  const { rowCount } = await exec(client).query(
+    `UPDATE customer_prices SET deleted_at = now(), updated_at = now()
+      WHERE customer_id = $1 AND product_unit_id = $2 AND deleted_at IS NULL`,
+    [customerId, unitId]
+  );
+  return rowCount > 0;
+};
+
+// ── Payment void ─────────────────────────────────────────────────────────
+const voidCustomerPayment = async (customerId, paymentId, userId, reason, client) => {
+  const { rows } = await exec(client).query(
+    `UPDATE customer_payments
+        SET status='void', voided_at=now(), voided_by=$3, void_reason=$4, updated_at=now()
+      WHERE id=$2 AND customer_id=$1 AND status='active' AND deleted_at IS NULL
+      RETURNING id, receipt_no`,
+    [customerId, paymentId, userId, reason]
+  );
+  return rows[0] || null;
+};
+
 module.exports = {
+  listCustomerPrices, upsertCustomerPrice, deleteCustomerPrice, voidCustomerPayment,
   nextInvoiceNo, nextReceiptNo,
   listCustomers, findCustomer, createCustomer, updateCustomer, softDeleteCustomer, insertCustomerOpeningBalance,
   customerLedger, customerOpenSales, listCustomerPayments,

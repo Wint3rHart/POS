@@ -35,8 +35,8 @@ const listExpenses = async ({ categoryId, method, status, from, to, limit, offse
   return { rows, total: t[0].total };
 };
 
-const findExpense = async (id) => {
-  const { rows } = await query(
+const findExpense = async (id, client) => {
+  const { rows } = await exec(client).query(
     `SELECT e.*, c.name AS category_name FROM expenses e JOIN expense_categories c ON c.id = e.category_id
       WHERE e.id = $1 AND e.deleted_at IS NULL`,
     [id]

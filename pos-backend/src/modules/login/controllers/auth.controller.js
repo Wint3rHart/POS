@@ -38,3 +38,17 @@ exports.changePassword = asyncHandler(async (req, res) => {
   await authService.changePassword(req.user.id, req.body);
   res.status(200).json({ success: true, message: 'Password changed. Please log in again.' });
 });
+
+exports.listUsers = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, data: await authService.listUsers() });
+});
+
+exports.setUserActive = asyncHandler(async (req, res) => {
+  const data = await authService.setUserActive(req.user.id, req.params.id, req.body.isActive);
+  res.status(200).json({ success: true, data });
+});
+
+exports.resetUserPassword = asyncHandler(async (req, res) => {
+  await authService.resetUserPassword(req.params.id, req.body.newPassword);
+  res.status(200).json({ success: true, message: 'Password reset. The user must change it at next login.' });
+});

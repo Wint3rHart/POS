@@ -27,6 +27,7 @@ router.delete('/:id/units/:unitId', authenticate, requirePermission('product.man
 // Stock of a product
 router.get('/:id/stock', authenticate, requirePermission('stock.view'), validate(v.idParam), controller.getProductStock);
 router.post('/:id/stock/opening', authenticate, requirePermission('stock.adjust'), validate(v.openingStockSchema), controller.openingStock);
+router.post('/:id/stock/open-pack', authenticate, requirePermission('stock.adjust'), validate(v.openPackSchema), controller.openPack);
 router.post('/:id/stock/adjust', authenticate, requirePermission('stock.adjust'), validate(v.adjustStockSchema), controller.adjustStock);
 
 module.exports = router;

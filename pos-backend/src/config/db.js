@@ -5,7 +5,9 @@ const config = require('./env');
 
 const pool = new Pool({
   connectionString: config.db.url,
-  ssl: config.db.ssl ? { rejectUnauthorized: false } : false,
+  // DB_SSL=true verifies the server certificate. Set DB_SSL_REJECT_UNAUTHORIZED=false only for a
+  // self-signed cert you accept knowingly (e.g. some managed DBs without a CA bundle).
+  ssl: config.db.ssl ? { rejectUnauthorized: config.db.sslRejectUnauthorized } : false,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,

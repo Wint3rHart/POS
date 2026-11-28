@@ -8,6 +8,13 @@ const { query, withWriteTx } = require('../../../config/db');
 const q = require('../queries/purchases.queries');
 const ApiError = require('../../../utils/ApiError');
 
+// A vendor who is switched off (is_active = false) cannot receive new purchases or payments.
+const requireActiveVendor = (v) => {
+  if (!v) throw ApiError.notFound('Vendor not found');
+  if (v.is_active === false) throw ApiError.conflict('Vendor is inactive; re-activate the account first');
+  return v;
+};
+
 const round4 = (n) => Math.round(n * 10000) / 10000;
 
 // ── DTOs (snake_case -> camelCase) ───────────────────────────────────────
@@ -161,8 +168,7 @@ const getPurchase = async (id) => {
 const createPurchase = async (body, userId) =>
   withWriteTx(async (client) => {
     // 1. vendor
-    const vendor = await q.findVendor(body.vendorId, client);
-    if (!vendor) throw ApiError.notFound('Vendor not found');
+    requireActiveVendor(await q.findVendor(body.vendorId, client));
 
     // 2. header (purchase_no generated here; purchase_date defaults to shop date)
     const purchaseNo = await q.nextPurchaseNo(client);
@@ -194,6 +200,12 @@ const createPurchase = async (body, userId) =>
         throw ApiError.badRequest(`Product "${unit.product_name}" tracks expiry; expiryDate is required on the line`);
       }
 
+      if (unit.is_sealed_pack && !Number.isInteger(Number(it.qty))) {
+        throw ApiError.badRequest(
+          `"${unit.label}" must be bought in whole numbers (1, 2, 3…). Buy the loose part separately as ${unit.base_unit}.`
+        );
+      }
+
       const item = await q.insertPurchaseItem(
         {
           purchaseId: purchase.id,
@@ -208,11 +220,11 @@ const createPurchase = async (body, userId) =>
 
       const unitCostBase = round4(it.unitCost / Number(unit.factor_to_base)); // cost per base unit -> profit reports
       const batch = await q.insertStockBatch(
-        { productId: it.productId, purchaseItemId: item.id, expiryDate: it.expiryDate || null, unitCostBase },
+        { productId: it.productId, purchaseItemId: item.id, expiryDate: it.expiryDate || null, unitCostBase, packSizeBase: unit.is_sealed_pack ? Number(unit.factor_to_base) : null },
         client
       );
       await q.insertPurchaseMovement(
-        { productId: it.productId, batchId: batch.id, qtyBase: Number(item.qty_base), purchaseItemId: item.id, note: `purchase ${purchaseNo}`, createdBy: userId },
+        { productId: it.productId, batchId: batch.id, qtyBase: Number(item.qty_base), sealedDelta: unit.is_sealed_pack ? Number(it.qty) : 0, purchaseItemId: item.id, note: `purchase ${purchaseNo}`, createdBy: userId },
         client
       );
 
@@ -280,8 +292,7 @@ const voidPurchase = async (id, { reason }, userId) => {
 // ── Vendor payments ──────────────────────────────────────────────────────
 const createPayment = async (vendorId, body, userId) =>
   withWriteTx(async (client) => {
-    const vendor = await q.findVendor(vendorId, client);
-    if (!vendor) throw ApiError.notFound('Vendor not found');
+    requireActiveVendor(await q.findVendor(vendorId, client));
 
     let allocated = 0;
     const allocations = [];
@@ -293,6 +304,9 @@ const createPayment = async (vendorId, body, userId) =>
         if (!p) throw ApiError.notFound(`Purchase ${a.purchaseId} not found`);
         if (p.vendor_id !== vendorId) {
           throw ApiError.badRequest('One of the purchases belongs to a different vendor');
+        }
+        if (p.status !== 'active') {
+          throw ApiError.conflict(`Purchase ${a.purchaseId} is void; a payment cannot be allocated to it`);
         }
         allocated += a.amount;
       }
@@ -353,7 +367,15 @@ const listVendorPayments = async (vendorId) => {
   }));
 };
 
+const voidVendorPayment = async (vendorId, paymentId, { reason }, userId) => {
+  const r = await withWriteTx((c) => q.voidVendorPayment(vendorId, paymentId, userId, reason, c));
+  if (!r) throw ApiError.notFound('Payment not found (or already void)');
+  // trg_vendor_payment_refresh re-computes paid_amount on the purchases it was allocated to.
+  return { id: r.id, paymentNo: r.payment_no, status: 'void', reason };
+};
+
 module.exports = {
+  voidVendorPayment,
   listVendors, getVendor, createVendor, updateVendor, deleteVendor, vendorLedger, vendorOpenPurchases,
   listPurchases, getPurchase, createPurchase, updatePurchase, voidPurchase,
   createPayment, listVendorPayments,

@@ -14,6 +14,7 @@ const saleReturnItemBody = z.object({
   unitPrice: z.number().min(0, 'unitPrice is the price refunded per unit (usually the sale price)'),
   backToStock: z.boolean().optional().default(true), // FALSE = damaged/expired, no stock movement
   batchId: uuid.optional(), // batch to return the goods into; auto-picked if omitted
+  expiryDate: dateStr.optional(), // needed only for expiry-tracked products when no batch exists
 });
 
 const createSaleReturnSchema = z.object({

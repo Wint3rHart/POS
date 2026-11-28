@@ -48,7 +48,20 @@ const changePasswordSchema = z.object({
   }),
 });
 
+const userIdParam = z.object({ params: z.object({ id: z.string().uuid() }) });
+const setActiveSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z.object({ isActive: z.boolean() }),
+});
+const resetPasswordSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z.object({ newPassword: strongPassword }),
+});
+
 module.exports = {
+  userIdParam,
+  setActiveSchema,
+  resetPasswordSchema,
   loginSchema,
   refreshSchema,
   registerSchema,

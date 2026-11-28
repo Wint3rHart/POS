@@ -41,8 +41,8 @@ const listExpenses = async ({ categoryId, method, status, from, to, page = 1, li
   };
 };
 
-const getExpense = async (id) => {
-  const e = await q.findExpense(id);
+const getExpense = async (id, client) => {
+  const e = await q.findExpense(id, client);
   if (!e) throw ApiError.notFound('Expense not found');
   return {
     id: e.id,
@@ -62,7 +62,7 @@ const getExpense = async (id) => {
 const createExpense = async (body, userId) =>
   withWriteTx(async (client) => {
     const e = await q.insertExpense({ ...body, createdBy: userId }, client);
-    return getExpense(e.id);
+    return getExpense(e.id, client); // same TX client: the row is not committed yet
   });
 
 const voidExpense = async (id, { reason }, userId) => {

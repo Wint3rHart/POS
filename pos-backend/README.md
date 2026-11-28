@@ -26,7 +26,7 @@ Edit `.env`:
 
 **3. Migrate, seed, run**
 ```bash
-npm run migrate      # applies 001_init_schema.sql then 002_hardening.sql; expected output: "Migrations up to date."
+npm run migrate      # applies every file in src/db/migrations in order (001 … 004); expected output: "Migrations up to date."
 npm run seed:admin   # creates the owner account from ADMIN_*
 npm run dev          # http://localhost:5000  (health: GET /api/health)
 ```
@@ -50,6 +50,39 @@ isolation), input validation, concurrency, day-lock, RBAC and every report endpo
 - Cannot log in with the seeded password — a `#` inside an unquoted `.env` value starts a comment and truncates it; wrap the password in double quotes.
 - `relation ... already exists` on migrate — the DB has leftovers from an earlier failed attempt; drop and recreate it (see above).
 - Tests report "skipped" — `TEST_DATABASE_URL` is unset or the DB name does not end in `_test`.
+
+## v1.4.0 — review fixes
+
+**Crashes fixed**
+- `GET /api/sales/:id` no longer 500s (the profit view was aliased `pr` twice).
+- `POST /api/expenses` now re-reads the new row on the transaction's own connection.
+
+**Money / khata**
+- Voiding a purchase also voids a vendor payment made only for that bill (migration `003`). Payments that also cover other bills or an advance stay as vendor credit.
+- Payments (customer and vendor) cannot be allocated to void invoices (409).
+- `GET /customers/:id/open-sales` subtracts account-credit returns (same math as `v_open_sales`).
+- Returns need the original `saleId` / `purchaseId`; posting one without it needs `price.manage` (manager).
+- Sale-return restock of an expiry-tracked product with no batch asks for `expiryDate` (400) instead of failing at commit.
+- Purchases are now day-locked like every other cash document.
+- New: `POST /customers/:id/payments/:paymentId/void` and `POST /vendors/:id/payments/:paymentId/void` (`payment.void`).
+- New: customer special prices `GET|PUT|DELETE /customers/:id/prices[/:unitId]` (`PUT`/`DELETE` need `price.manage`).
+
+**Customers / vendors**
+- Customer list returns `defaultDiscountPct`. Inactive customers/vendors cannot be billed or paid (409).
+- `saleType` omitted means the customer's `defaultPriceTier` (walk-in = retail).
+
+**Auth / security**
+- `mustChangePassword` is enforced: until the password is changed only `/auth/change-password`, `/auth/me`, `/auth/logout` work (403 otherwise). The flag is now written inside the create-user transaction.
+- Access tokens issued before a password change/reset stop working immediately.
+- Login returns one 401 message for unknown user, wrong password and locked account (no username enumeration).
+- New admin endpoints: `GET /auth/users`, `PATCH /auth/users/:id/active`, `POST /auth/users/:id/reset-password`.
+- `fn_next_doc_no` only works for active devices.
+- `DB_SSL=true` now verifies the certificate (set `DB_SSL_REJECT_UNAUTHORIZED=false` to opt out). `TRUST_PROXY` (default 1) sets the proxy hop count.
+- Global rate limit raised to 1500 / 15 min; `/health` is exempt.
+- `validate()` writes parsed `query` / `params` back, so schema defaults apply.
+- Removed the stale duplicate `001_superstore_schema.sql` (it ran after `001_init_schema.sql` and would fail).
+
+**Still not built (product work, not bugs):** `/sync` module, receipts/print log, binding a device id to a user session. Access tokens are still valid for up to 15 min after logout (a normal JWT trade-off).
 
 ## v1.3.0 — hardening
 - Single `001_init_schema.sql` (duplicate `001_superstore_schema.sql` removed; it broke fresh installs).
@@ -138,3 +171,41 @@ Send `Authorization: Bearer <accessToken>` on protected routes.
 - Parameterized SQL only; zod validation on all input
 - Permissions via `role_permissions` + `fn_has_permission`; use
   `requirePermission('sale.create')` (etc.) on future routes
+
+
+## v1.5.0 — sealed packs (bags / cartons) and loose stock
+
+**Why:** a bag of 50 kg and 50 loose kg are the same in a base-unit total but not on the shelf. The shop must
+know "9 sealed bags + 45 kg loose", and must never sell loose rice at the bag price.
+
+**Model (extends batches + movements, no parallel system)**
+- `stock_batches.qty_remaining` is still the total (cache of `SUM(stock_movements.qty_base)`).
+- New `stock_batches.sealed_qty` (cache of `SUM(stock_movements.sealed_delta)`) and `pack_size_base`
+  (base units in one sealed pack, snapshot of the purchase unit's factor).
+- **Loose is derived, never stored:** `loose = qty_remaining − sealed_qty × pack_size_base`. It cannot drift.
+- `pack_tracking`: `tracked` (every batch created from now on) or `legacy` (all existing batches: sealed count
+  unknown, nothing is invented; they can still be sold by the pack or loose).
+- New movement type `open_pack` (qty 0, sealed −n): total unchanged. `product_units.is_sealed_pack` marks units
+  that are physical packs (existing bag/carton units with factor > 1 are backfilled to true).
+- Guard trigger `trg_batch_pack_guard` returns readable errors; `v_stock_reconciliation` now also compares the sealed cache.
+
+**Rules (single implementation: `src/services/stockAllocator.js`)**
+- Selling a sealed-pack unit takes sealed packs of the same pack size (FEFO). Whole numbers only. Loose stock is never sold as a pack (400).
+- Selling any other unit uses loose stock first (FEFO), then opens sealed packs automatically (`open_pack` movement, `packsOpened` in the response).
+- Purchases of a pack unit create a batch with `sealed_qty = qty`; other units create loose batches.
+- Sale returns put a returned pack back as sealed in a batch of the same pack size; loose returns come back loose.
+- Purchase returns use the same allocator. Voiding reverses sealed packs too (packs opened since stay open).
+- Opening a pack is never tied to a document, so voiding a sale that auto-opened a bag does not re-seal it.
+
+**API**
+- `POST /api/products/:id/stock/open-pack` `{ batchId?, packs }` (permission `stock.adjust`).
+- `POST /api/products/:id/stock/opening` now also accepts `{ productUnitId, qty, unitCost }` (qty and cost per THAT unit); the old `{ qty, unitCostBase }` form still works and creates a `legacy` batch.
+- `POST /api/products/:id/stock/adjust` accepts `sealedDelta` (e.g. damaged carton: `delta -12, sealedDelta -1`).
+- `GET /api/products/:id` → `stock: { base, value, totalBase, sealed:[{packs, packSizeBase, unitLabel}], looseBase, unclassifiedBase }`, batches carry `sealedQty/looseQty/packSizeBase/packTracking`, units carry `isSealedPack/sealedInStock`.
+- Units: `isSealedPack` (defaults to true for bag/carton/box with factor > 1).
+
+**Also in this release**
+- Base unit `litre` (and unit types `litre, box, packet, tin, bottle`). A `kg` unit needs a kg product and a `litre` unit a litre product. The base unit cannot change once a product has stock history (409).
+- Removed the stale duplicate `001_superstore_schema.sql`. `migrate.js` treats a database that recorded that name as already having the baseline.
+
+**Tests:** `npm test` runs `test/api.test.js` (46) then `test/sealed-packs.test.js` (22: upgrade from legacy data, rice, soft drinks, mixed purchases, FEFO, voids, returns, adjustments, litres, concurrency).

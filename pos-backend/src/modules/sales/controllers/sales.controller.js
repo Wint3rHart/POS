@@ -49,3 +49,18 @@ exports.updateSale = asyncHandler(async (req, res) => {
 exports.voidSale = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.voidSale(req.params.id, req.body, req.user.id) });
 });
+
+// ── Payment void + special prices ────────────────────────────────────────
+exports.voidCustomerPayment = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.voidCustomerPayment(req.params.id, req.params.paymentId, req.body, req.user.id) });
+});
+exports.listCustomerPrices = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.listCustomerPrices(req.params.id) });
+});
+exports.setCustomerPrice = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.setCustomerPrice(req.params.id, req.params.unitId, req.body) });
+});
+exports.removeCustomerPrice = asyncHandler(async (req, res) => {
+  await svc.removeCustomerPrice(req.params.id, req.params.unitId);
+  res.json({ success: true, data: null });
+});

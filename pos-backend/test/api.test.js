@@ -458,6 +458,231 @@ describe(
       assert.ok(codes.every((c) => c < 500), `server errors under load: ${codes}`);
     });
 
+    // ── regression tests for the review fixes ──────────────────────────────
+    it('restocks rice for the regression tests', async () => {
+      const p = await req('POST', '/purchases', {
+        token: state.adminToken,
+        body: { vendorId: state.vendorId, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 500, unitCost: 90 }] },
+      });
+      assert.equal(p.status, 201, JSON.stringify(p.body));
+    });
+
+    it('opens a sale with its items and profit (GET /sales/:id alias fix)', async () => {
+      const r = await req('GET', `/sales/${state.creditSaleId}`, { token: state.adminToken });
+      assert.equal(r.status, 200);
+      assert.ok(Array.isArray(r.body.data.items) && r.body.data.items.length === 1);
+    });
+
+    it('creates an expense (POST /expenses uses the transaction client)', async () => {
+      let cat = (await pool.query(`SELECT id FROM expense_categories WHERE deleted_at IS NULL LIMIT 1`)).rows[0];
+      if (!cat) cat = (await pool.query(`INSERT INTO expense_categories (name) VALUES ('Rent') RETURNING id`)).rows[0];
+      const r = await req('POST', '/expenses', {
+        token: state.adminToken,
+        body: { categoryId: cat.id, amount: 250, method: 'cash', payee: 'Landlord' },
+      });
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      assert.equal(r.body.data.amount, 250);
+    });
+
+    it('voiding a fully-paid purchase also voids its vendor payment (no fake advance)', async () => {
+      const v = await req('POST', '/vendors', { token: state.adminToken, body: { name: 'Void Vendor' } });
+      const vid = v.body.data.id;
+      const p = await req('POST', '/purchases', {
+        token: state.adminToken,
+        body: {
+          vendorId: vid,
+          items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 10, unitCost: 100 }],
+          payment: { amount: 1000, method: 'cash' },
+        },
+      });
+      assert.equal(p.status, 201, JSON.stringify(p.body));
+      const vo = await req('POST', `/purchases/${p.body.data.id}/void`, { token: state.adminToken, body: { reason: 'wrong bill' } });
+      assert.equal(vo.status, 200, JSON.stringify(vo.body));
+      const pay = (await pool.query(`SELECT status FROM vendor_payments WHERE vendor_id=$1`, [vid])).rows;
+      assert.ok(pay.length > 0 && pay.every((x) => x.status === 'void'));
+      const bal = (await pool.query(`SELECT COALESCE(balance,0) AS b FROM v_vendor_balances WHERE vendor_id=$1`, [vid])).rows[0];
+      assert.equal(Number(bal ? bal.b : 0), 0);
+    });
+
+    it('refuses to allocate a payment to a void sale (409)', async () => {
+      const c = await req('POST', '/customers', { token: state.adminToken, body: { name: 'Alloc Test', customerType: 'shopkeeper' } });
+      const cid = c.body.data.id;
+      const s = await req('POST', '/sales', {
+        token: state.adminToken,
+        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 2, unitPrice: 120 }] },
+      });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      const vo = await req('POST', `/sales/${s.body.data.id}/void`, { token: state.adminToken, body: { reason: 'oops' } });
+      assert.equal(vo.status, 200);
+      const pay = await req('POST', `/customers/${cid}/payments`, {
+        token: state.adminToken,
+        body: { amount: 100, method: 'cash', allocations: [{ saleId: s.body.data.id, amount: 100 }] },
+      });
+      assert.equal(pay.status, 409);
+    });
+
+    it('open-sales subtracts account-credit returns; payments can be voided', async () => {
+      const c = await req('POST', '/customers', { token: state.adminToken, body: { name: 'Credit Return', customerType: 'shopkeeper' } });
+      const cid = c.body.data.id;
+      state.crCustomer = cid;
+      const s = await req('POST', '/sales', {
+        token: state.adminToken,
+        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 10, unitPrice: 120 }] },
+      });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      const ret = await req('POST', '/sale-returns', {
+        token: state.adminToken,
+        body: {
+          saleId: s.body.data.id, customerId: cid, refundMode: 'account_credit',
+          items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 4, unitPrice: 120 }],
+        },
+      });
+      assert.equal(ret.status, 201, JSON.stringify(ret.body));
+      const os = await req('GET', `/customers/${cid}/open-sales`, { token: state.adminToken });
+      assert.equal(os.status, 200);
+      assert.equal(os.body.data[0].outstanding, 720); // 1200 - 480 credit
+
+      // pay 300 against it, then void that payment: outstanding goes back up.
+      const pay = await req('POST', `/customers/${cid}/payments`, {
+        token: state.adminToken,
+        body: { amount: 300, method: 'cash', allocations: [{ saleId: s.body.data.id, amount: 300 }] },
+      });
+      assert.equal(pay.status, 201);
+      const vp = await req('POST', `/customers/${cid}/payments/${pay.body.data.id}/void`, { token: state.adminToken, body: { reason: 'typo' } });
+      assert.equal(vp.status, 200, JSON.stringify(vp.body));
+      const os2 = await req('GET', `/customers/${cid}/open-sales`, { token: state.adminToken });
+      assert.equal(os2.body.data[0].outstanding, 720);
+      const again = await req('POST', `/customers/${cid}/payments/${pay.body.data.id}/void`, { token: state.adminToken, body: { reason: 'typo' } });
+      assert.equal(again.status, 404);
+    });
+
+    it('voids a vendor payment (new endpoint)', async () => {
+      const pay = await req('POST', `/vendors/${state.vendorId}/payments`, { token: state.adminToken, body: { amount: 50, method: 'cash' } });
+      assert.equal(pay.status, 201);
+      const vp = await req('POST', `/vendors/${state.vendorId}/payments/${pay.body.data.id}/void`, { token: state.adminToken, body: { reason: 'typo' } });
+      assert.equal(vp.status, 200, JSON.stringify(vp.body));
+    });
+
+    it('blocks a cashier from posting a sale return with no original sale (403)', async () => {
+      const r = await req('POST', '/sale-returns', {
+        token: state.cashierToken,
+        body: { refundMode: 'cash_refund', items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 120 }] },
+      });
+      assert.equal(r.status, 403);
+    });
+
+    it('restocking an expiry-tracked product with no batch asks for expiryDate (400, not a commit error)', async () => {
+      const prod = await req('POST', '/products', {
+        token: state.adminToken,
+        body: {
+          name: 'Milk', baseUnit: 'piece', categoryId: state.categoryId, trackExpiry: true,
+          units: [{ label: 'pcs', unitType: 'piece', factorToBase: 1, retailPrice: 100, wholesalePrice: 90, isDefault: true }],
+        },
+      });
+      assert.equal(prod.status, 201, JSON.stringify(prod.body));
+      const unit = (await pool.query(`SELECT id FROM product_units WHERE product_id=$1`, [prod.body.data.id])).rows[0].id;
+      const r = await req('POST', '/sale-returns', {
+        token: state.adminToken,
+        body: { refundMode: 'cash_refund', items: [{ productId: prod.body.data.id, productUnitId: unit, qty: 1, unitPrice: 100 }] },
+      });
+      assert.equal(r.status, 400);
+      assert.match(r.body.message, /expiry/i);
+    });
+
+    it('lists customers with defaultDiscountPct; inactive customers cannot be billed; default tier is used', async () => {
+      const c = await req('POST', '/customers', {
+        token: state.adminToken,
+        body: { name: 'Wholesaler', customerType: 'wholesaler', defaultPriceTier: 'wholesale', defaultDiscountPct: 2 },
+      });
+      const cid = c.body.data.id;
+      const list = await req('GET', '/customers?limit=100', { token: state.adminToken });
+      const row = list.body.data.items.find((x) => x.id === cid);
+      assert.equal(row.defaultDiscountPct, 2);
+
+      // no saleType sent -> wholesale tier (100/kg) is used, so 100 is accepted for a cashier
+      const s = await req('POST', '/sales', {
+        token: state.cashierToken,
+        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 100 }] },
+      });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      assert.equal(s.body.data.saleType, 'wholesale');
+
+      await pool.query(`UPDATE customers SET is_active = FALSE WHERE id = $1`, [cid]);
+      const s2 = await req('POST', '/sales', {
+        token: state.adminToken,
+        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 120 }] },
+      });
+      assert.equal(s2.status, 409);
+    });
+
+    it('sets, lists and removes a customer special price', async () => {
+      const put = await req('PUT', `/customers/${state.customerId}/prices/${state.kgUnit}`, { token: state.adminToken, body: { specialPrice: 95 } });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      const list = await req('GET', `/customers/${state.customerId}/prices`, { token: state.adminToken });
+      assert.equal(list.body.data[0].specialPrice, 95);
+      const cashierPut = await req('PUT', `/customers/${state.customerId}/prices/${state.kgUnit}`, { token: state.cashierToken, body: { specialPrice: 1 } });
+      assert.equal(cashierPut.status, 403);
+      const del = await req('DELETE', `/customers/${state.customerId}/prices/${state.kgUnit}`, { token: state.adminToken });
+      assert.equal(del.status, 200);
+    });
+
+    it('forced password change blocks the API until the password is changed', async () => {
+      const reg = await req('POST', '/auth/register', {
+        token: state.adminToken,
+        body: { fullName: 'New Staff', username: 'newstaff', password: 'Temp@12345', role: 'cashier', mustChangePassword: true },
+      });
+      assert.equal(reg.status, 201);
+      const li = await req('POST', '/auth/login', { body: { username: 'newstaff', password: 'Temp@12345' } });
+      assert.equal(li.status, 200);
+      assert.equal(li.body.data.mustChangePassword, true);
+      const blocked = await req('GET', '/customers', { token: li.body.data.accessToken });
+      assert.equal(blocked.status, 403);
+      const me = await req('GET', '/auth/me', { token: li.body.data.accessToken });
+      assert.equal(me.status, 200);
+      const ch = await req('POST', '/auth/change-password', {
+        token: li.body.data.accessToken,
+        body: { currentPassword: 'Temp@12345', newPassword: 'Better@12345' },
+      });
+      assert.equal(ch.status, 200);
+      const li2 = await req('POST', '/auth/login', { body: { username: 'newstaff', password: 'Better@12345' } });
+      assert.equal((await req('GET', '/customers', { token: li2.body.data.accessToken })).status, 200);
+      // the old access token (issued before the change) no longer works
+      assert.equal((await req('GET', '/customers', { token: li.body.data.accessToken })).status, 401);
+    });
+
+    it('admin can list, deactivate and reset staff', async () => {
+      const users = await req('GET', '/auth/users', { token: state.adminToken });
+      assert.equal(users.status, 200);
+      const staff = users.body.data.find((u) => u.username === 'newstaff');
+      assert.ok(staff && staff.password_hash === undefined);
+      const rs = await req('POST', `/auth/users/${staff.id}/reset-password`, { token: state.adminToken, body: { newPassword: 'Reset@12345' } });
+      assert.equal(rs.status, 200);
+      const off = await req('PATCH', `/auth/users/${staff.id}/active`, { token: state.adminToken, body: { isActive: false } });
+      assert.equal(off.status, 200);
+      const li = await req('POST', '/auth/login', { body: { username: 'newstaff', password: 'Reset@12345' } });
+      assert.equal(li.status, 403);
+      const self = (await req('GET', '/auth/me', { token: state.adminToken })).body.data.id;
+      assert.equal((await req('PATCH', `/auth/users/${self}/active`, { token: state.adminToken, body: { isActive: false } })).status, 400);
+      assert.equal((await req('GET', '/auth/users', { token: state.cashierToken })).status, 403);
+    });
+
+    it('locked and unknown accounts get the same 401 (no username enumeration)', async () => {
+      await req('POST', '/auth/register', { token: state.adminToken, body: { fullName: 'Lock Me', username: 'lockme', password: 'Lock@12345', role: 'cashier' } });
+      await pool.query(`UPDATE user_security SET locked_until = now() + interval '10 minutes' WHERE user_id = (SELECT id FROM users WHERE username='lockme')`);
+      const a = await req('POST', '/auth/login', { body: { username: 'lockme', password: 'Lock@12345' } });
+      const b = await req('POST', '/auth/login', { body: { username: 'nobody-here', password: 'Whatever@123' } });
+      assert.equal(a.status, 401);
+      assert.equal(b.status, 401);
+      assert.equal(a.body.message, b.body.message);
+    });
+
+    it('applies query defaults from the validator (page/limit/isActive)', async () => {
+      const r = await req('GET', '/customers?isActive=false&limit=5', { token: state.adminToken });
+      assert.equal(r.status, 200);
+      assert.equal(r.body.data.limit, 5);
+      assert.ok(r.body.data.items.every((c) => c.isActive === false));
+    });
+
     // ── day closing (must be last: it locks today) ─────────────────────────
     it('closes the day and then freezes it (day-lock -> 4xx)', async () => {
       const close = await req('POST', '/day-closings', {
@@ -482,6 +707,13 @@ describe(
         },
       });
       assert.ok(s.status >= 400 && s.status < 500, `day-locked sale should be 4xx, got ${s.status}`);
+
+      // Purchases are day-locked too (credit bills / stock receipts).
+      const pu = await req('POST', '/purchases', {
+        token: state.adminToken,
+        body: { vendorId: state.vendorId, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitCost: 100 }] },
+      });
+      assert.ok(pu.status >= 400 && pu.status < 500, `day-locked purchase should be 4xx, got ${pu.status}`);
     });
   }
 );

@@ -67,6 +67,12 @@ exports.adjustStock = asyncHandler(async (req, res) => {
     data: await svc.adjustStock(req.params.id, req.body, req.user.id),
   });
 });
+exports.openPack = asyncHandler(async (req, res) => {
+  res.status(201).json({
+    success: true,
+    data: await svc.openPack(req.params.id, req.body, req.user.id),
+  });
+});
 exports.lowStock = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.lowStock() });
 });

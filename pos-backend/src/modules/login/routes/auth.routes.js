@@ -24,4 +24,9 @@ router.post(
   controller.register
 );
 
+// Staff administration (admin only, via '*').
+router.get('/users', authenticate, requirePermission('user.create'), controller.listUsers);
+router.patch('/users/:id/active', authenticate, requirePermission('user.create'), validate(v.setActiveSchema), controller.setUserActive);
+router.post('/users/:id/reset-password', authenticate, requirePermission('user.create'), validate(v.resetPasswordSchema), controller.resetUserPassword);
+
 module.exports = router;

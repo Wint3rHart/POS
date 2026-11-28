@@ -7,11 +7,19 @@
 // serializes stock deduction so two sales can't draw the same batch.
 
 const { withWriteTx } = require('../../../config/db');
+const { allocateOut } = require('../../../services/stockAllocator');
 const q = require('../queries/sales.queries');
 const ApiError = require('../../../utils/ApiError');
 
 const r3 = (n) => Math.round(n * 1000) / 1000; // stock_batches.qty_base is NUMERIC(14,3)
 const round4 = (n) => Math.round(n * 10000) / 10000;
+
+// A customer who is switched off (is_active = false) cannot be billed or take payments.
+const requireActiveCustomer = (c) => {
+  if (!c) throw ApiError.notFound('Customer not found');
+  if (c.is_active === false) throw ApiError.conflict('Customer is inactive; re-activate the account first');
+  return c;
+};
 
 // ── DTOs ─────────────────────────────────────────────────────────────────
 const toCustomer = (r) => ({
@@ -116,6 +124,7 @@ const customerOpenSales = async (id) => {
     saleDate: r.sale_date,
     total: Number(r.total),
     paidAmount: Number(r.paid_amount),
+    returnedAsCredit: Number(r.returned),
     outstanding: Number(r.outstanding),
     ageDays: r.age_days,
   }));
@@ -169,9 +178,10 @@ const createSale = async (body, userId) =>
     // 1. customer (skip for walk-in) + who may override price/credit (managers/admin).
     let customer = null;
     if (!isWalkIn) {
-      customer = await q.findCustomer(body.customerId, client);
-      if (!customer) throw ApiError.notFound('Customer not found');
+      customer = requireActiveCustomer(await q.findCustomer(body.customerId, client));
     }
+    // Pricing tier: an explicit saleType wins; otherwise use the customer's default tier (walk-in = retail).
+    const saleType = body.saleType || (customer && customer.default_price_tier) || 'retail';
     const canOverridePrice = await q.hasPermission(userId, 'price.manage', client);
     // A walk-in sale has no account to bill, so it must be settled on the spot.
     if (isWalkIn && !body.payment) {
@@ -186,7 +196,7 @@ const createSale = async (body, userId) =>
       {
         invoiceNo,
         customerId: body.customerId || null,
-        saleType: body.saleType,
+        saleType,
         saleDate: body.saleDate,
         discount: body.discount,
         isTaxInvoice: body.isTaxInvoice,
@@ -211,10 +221,14 @@ const createSale = async (body, userId) =>
       if (unit.product_id !== it.productId) {
         throw ApiError.badRequest('The unit does not belong to that product');
       }
+      // Things counted one by one (bottles, packets) cannot be sold in fractions; kg / litre products can.
+      if (unit.base_unit === 'piece' && !Number.isInteger(round4(Number(it.qty) * 1))) {
+        throw ApiError.badRequest(`"${unit.product_name}" is counted one by one: type a whole number (1, 2, 3…).`);
+      }
 
       // Price control: a cashier must charge the list price (retail/wholesale tier)
       // or the customer's special price, or MORE. Selling below it needs price.manage.
-      const tierPrice = body.saleType === 'wholesale' ? Number(unit.wholesale_price) : Number(unit.retail_price);
+      const tierPrice = saleType === 'wholesale' ? Number(unit.wholesale_price) : Number(unit.retail_price);
       const special = isWalkIn ? null : await q.findSpecialPrice(body.customerId, it.productUnitId, client);
       const listPrice = special !== null ? special : tierPrice;
       if (!canOverridePrice && round4(Number(it.unitPrice)) < round4(listPrice)) {
@@ -239,28 +253,11 @@ const createSale = async (body, userId) =>
       );
 
       const qtyBase = r3(Number(item.qty_base));
-      const batches = await q.selectFifoBatches(it.productId, body.saleDate || null, client);
-      const available = r3(batches.reduce((s, b) => s + Number(b.qty_remaining), 0));
-      if (available < qtyBase) {
-        throw ApiError.badRequest(
-          `Insufficient stock for "${unit.product_name}": need ${qtyBase} ${unit.base_unit}, only ${available} ${unit.base_unit} available (non-expired)`
-        );
-      }
-
-      let need = qtyBase;
-      const deductions = [];
-      for (const b of batches) {
-        if (need <= 0) break;
-        const have = r3(Number(b.qty_remaining));
-        if (have <= 0) continue;
-        const take = Math.min(have, need); // last batch always takes the exact remainder
-        await q.insertSaleMovement(
-          { productId: it.productId, batchId: b.id, qtyBase: -take, saleItemId: item.id, note: `sale ${invoiceNo}`, createdBy: userId },
-          client
-        );
-        deductions.push({ batchId: b.id, qty: take, unitCostBase: Number(b.unit_cost_base), expiryDate: b.expiry_date });
-        need = r3(need - take);
-      }
+      // Sealed-pack aware FEFO/FIFO deduction (opens packs for loose sales, never sells loose as a full pack).
+      const { deductions, opened } = await allocateOut({
+        client, productId: it.productId, unit, qty: Number(it.qty), qtyBase, kind: 'sale',
+        itemId: item.id, note: `sale ${invoiceNo}`, userId, saleDate: body.saleDate || null,
+      });
 
       items.push({
         id: item.id,
@@ -275,6 +272,7 @@ const createSale = async (body, userId) =>
         lineDiscount: it.discount,
         lineTotal: Number(item.line_total),
         batches: deductions,
+        packsOpened: opened,
       });
     }
 
@@ -362,8 +360,7 @@ const voidSale = async (id, { reason }, userId) => {
 // ── Customer payments ────────────────────────────────────────────────────
 const createPayment = async (customerId, body, userId) =>
   withWriteTx(async (client) => {
-    const c = await q.findCustomer(customerId, client);
-    if (!c) throw ApiError.notFound('Customer not found');
+    requireActiveCustomer(await q.findCustomer(customerId, client));
 
     let allocated = 0;
     const allocations = [];
@@ -374,6 +371,9 @@ const createPayment = async (customerId, body, userId) =>
         if (!s) throw ApiError.notFound(`Sale ${a.saleId} not found`);
         if (s.customer_id !== customerId) {
           throw ApiError.badRequest('One of the sales belongs to a different customer');
+        }
+        if (s.status !== 'active') {
+          throw ApiError.conflict(`Sale ${a.saleId} is void; a payment cannot be allocated to it`);
         }
         allocated += a.amount;
       }
@@ -434,7 +434,43 @@ const listCustomerPayments = async (customerId) => {
   }));
 };
 
+const voidCustomerPayment = async (customerId, paymentId, { reason }, userId) => {
+  const r = await withWriteTx((c) => q.voidCustomerPayment(customerId, paymentId, userId, reason, c));
+  if (!r) throw ApiError.notFound('Payment not found (or already void)');
+  // trg_customer_payment_refresh re-computes paid_amount on the sales it was allocated to.
+  return { id: r.id, receiptNo: r.receipt_no, status: 'void', reason };
+};
+
+// ── Customer special prices ──────────────────────────────────────────────
+const listCustomerPrices = async (customerId) => {
+  const c = await q.findCustomer(customerId);
+  if (!c) throw ApiError.notFound('Customer not found');
+  const rows = await q.listCustomerPrices(customerId);
+  return rows.map((r) => ({
+    productUnitId: r.product_unit_id,
+    productName: r.product_name,
+    unitLabel: r.unit_label,
+    specialPrice: Number(r.special_price),
+    updatedAt: r.updated_at,
+  }));
+};
+
+const setCustomerPrice = async (customerId, productUnitId, { specialPrice }) =>
+  withWriteTx(async (client) => {
+    requireActiveCustomer(await q.findCustomer(customerId, client));
+    const unit = await q.findProductUnit(productUnitId, client);
+    if (!unit) throw ApiError.notFound('Product unit not found');
+    const row = await q.upsertCustomerPrice(customerId, productUnitId, specialPrice, client);
+    return { customerId, productUnitId, specialPrice: Number(row.special_price) };
+  });
+
+const removeCustomerPrice = async (customerId, productUnitId) => {
+  const ok = await withWriteTx((c) => q.deleteCustomerPrice(customerId, productUnitId, c));
+  if (!ok) throw ApiError.notFound('Special price not found');
+};
+
 module.exports = {
+  voidCustomerPayment, listCustomerPrices, setCustomerPrice, removeCustomerPrice,
   listCustomers, getCustomer, createCustomer, updateCustomer, deleteCustomer, customerLedger, customerOpenSales,
   listSales, getSale, createSale, updateSale, voidSale,
   createPayment, listCustomerPayments,
