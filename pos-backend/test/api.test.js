@@ -189,6 +189,7 @@ describe(
           saleType: 'retail',
           items: [{ productId: state.productId, productUnitId: state.bagUnit, qty: 1, unitPrice: 5500 }],
           payment: { amount: 1000, method: 'cash' },
+          dueDate: '2099-12-31',
         },
       });
       assert.equal(s.status, 201);
@@ -226,6 +227,7 @@ describe(
         body: {
           customerId: state.customerId,
           saleType: 'retail',
+          dueDate: '2099-12-31',
           items: [{ productId: state.productId, productUnitId: state.bagUnit, qty: 1, unitPrice: 5500 }],
         },
       });
@@ -509,7 +511,7 @@ describe(
       const cid = c.body.data.id;
       const s = await req('POST', '/sales', {
         token: state.adminToken,
-        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 2, unitPrice: 120 }] },
+        body: { customerId: cid, dueDate: '2099-12-31', items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 2, unitPrice: 120 }] },
       });
       assert.equal(s.status, 201, JSON.stringify(s.body));
       const vo = await req('POST', `/sales/${s.body.data.id}/void`, { token: state.adminToken, body: { reason: 'oops' } });
@@ -527,7 +529,7 @@ describe(
       state.crCustomer = cid;
       const s = await req('POST', '/sales', {
         token: state.adminToken,
-        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 10, unitPrice: 120 }] },
+        body: { customerId: cid, dueDate: '2099-12-31', items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 10, unitPrice: 120 }] },
       });
       assert.equal(s.status, 201, JSON.stringify(s.body));
       const ret = await req('POST', '/sale-returns', {
@@ -602,7 +604,7 @@ describe(
       // no saleType sent -> wholesale tier (100/kg) is used, so 100 is accepted for a cashier
       const s = await req('POST', '/sales', {
         token: state.cashierToken,
-        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 100 }] },
+        body: { customerId: cid, dueDate: '2099-12-31', items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 100 }] },
       });
       assert.equal(s.status, 201, JSON.stringify(s.body));
       assert.equal(s.body.data.saleType, 'wholesale');
@@ -610,7 +612,7 @@ describe(
       await pool.query(`UPDATE customers SET is_active = FALSE WHERE id = $1`, [cid]);
       const s2 = await req('POST', '/sales', {
         token: state.adminToken,
-        body: { customerId: cid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 120 }] },
+        body: { customerId: cid, dueDate: '2099-12-31', items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 1, unitPrice: 120 }] },
       });
       assert.equal(s2.status, 409);
     });

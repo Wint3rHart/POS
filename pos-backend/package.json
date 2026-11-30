@@ -8,7 +8,8 @@
     "dev": "nodemon src/server.js",
     "migrate": "node src/db/migrate.js",
     "seed:admin": "node src/db/seed-admin.js",
-    "test": "node --test test/api.test.js && node --test test/sealed-packs.test.js"
+    "test": "node --test test/api.test.js && node --test test/sealed-packs.test.js && node --test test/stock-history.test.js && node --test test/payment-direction.test.js",
+    "build":"npm run build"
   },
   "engines": {
     "node": ">=18"

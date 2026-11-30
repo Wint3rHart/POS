@@ -28,7 +28,14 @@ const nextInvoiceNo = (client) => nextDocNo('sale', client);
 const nextReceiptNo = (client) => nextDocNo('customer_payment', client);
 
 // ── Customers ────────────────────────────────────────────────────────────
-const listCustomers = async ({ q, customerType, isActive, limit, offset }) => {
+// Invoices still open past the date the customer was told to pay by.
+const OVERDUE_COUNT = `(SELECT COUNT(*)::int FROM sales s
+  WHERE s.customer_id = c.id AND s.status = 'active' AND s.deleted_at IS NULL
+    AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
+    AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0)`;
+
+const listCustomers = async ({ q, customerType, isActive, overdue, limit, offset }) => {
   const where = [`c.deleted_at IS NULL`];
   const params = [];
   if (q) {
@@ -37,11 +44,13 @@ const listCustomers = async ({ q, customerType, isActive, limit, offset }) => {
   }
   if (customerType) { params.push(customerType); where.push(`c.customer_type = $${params.length}`); }
   if (isActive !== undefined) { params.push(isActive); where.push(`c.is_active = $${params.length}`); }
+  if (overdue === true) where.push(`${OVERDUE_COUNT} > 0`);
   const whereSql = where.join(' AND ');
   const { rows } = await query(
     `SELECT c.id, c.name, c.business_name, c.customer_type, c.phone, c.city, c.ntn,
             c.default_price_tier, c.default_discount_pct, c.credit_limit, c.is_active, c.created_at,
-            COALESCE(b.balance, 0) AS balance
+            COALESCE(b.balance, 0) AS balance,
+            ${OVERDUE_COUNT} AS overdue_count
        FROM customers c LEFT JOIN v_customer_balances b ON b.customer_id = c.id
       WHERE ${whereSql}
       ORDER BY c.name
@@ -54,7 +63,7 @@ const listCustomers = async ({ q, customerType, isActive, limit, offset }) => {
 
 const findCustomer = async (id, client) => {
   const { rows } = await exec(client).query(
-    `SELECT c.*, COALESCE(b.balance, 0) AS balance
+    `SELECT c.*, COALESCE(b.balance, 0) AS balance, ${OVERDUE_COUNT} AS overdue_count
        FROM customers c LEFT JOIN v_customer_balances b ON b.customer_id = c.id
       WHERE c.id = $1 AND c.deleted_at IS NULL`,
     [id]
@@ -129,12 +138,13 @@ const customerLedger = async (customerId) => {
   return rows;
 };
 
-const customerOpenSales = async (customerId) => {
-  const { rows } = await query(
-    `SELECT s.id, s.invoice_no, s.sale_type, s.sale_date, s.total, s.paid_amount,
+const customerOpenSales = async (customerId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT s.id, s.invoice_no, s.sale_type, s.sale_date, s.due_date, s.total, s.paid_amount,
             COALESCE(r.returned, 0)::numeric(14,2) AS returned,
             (s.total - s.paid_amount - COALESCE(r.returned, 0))::numeric(14,2) AS outstanding,
-            (fn_shop_date(now()) - fn_shop_date(s.sale_date)) AS age_days
+            (fn_shop_date(now()) - fn_shop_date(s.sale_date)) AS age_days,
+            (s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())) AS overdue
        FROM sales s
        LEFT JOIN (SELECT sale_id, SUM(total) AS returned
                     FROM sale_returns
@@ -151,11 +161,12 @@ const customerOpenSales = async (customerId) => {
 
 const listCustomerPayments = async (customerId) => {
   const { rows } = await query(
-    `SELECT cp.id, cp.receipt_no, cp.payment_date, cp.amount, cp.method, cp.reference, cp.status, cp.created_at,
-            COALESCE(a.allocated, 0) AS allocated
+    `SELECT cp.id, cp.receipt_no, cp.payment_date, cp.amount, cp.method, cp.reference, cp.notes, cp.status, cp.created_at,
+            cp.direction, COALESCE(a.allocated, 0) AS allocated
        FROM customer_payments cp
-       LEFT JOIN (SELECT payment_id, SUM(amount) AS allocated
-                    FROM customer_payment_allocations WHERE deleted_at IS NULL GROUP BY payment_id) a
+       LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
+                    FROM customer_payment_allocations x JOIN sales sv ON sv.id = x.sale_id AND sv.status = 'active'
+                   WHERE x.deleted_at IS NULL GROUP BY x.payment_id) a
          ON a.payment_id = cp.id
       WHERE cp.customer_id = $1 AND cp.deleted_at IS NULL
       ORDER BY cp.payment_date DESC, cp.receipt_no DESC`,
@@ -168,24 +179,37 @@ const listCustomerPayments = async (customerId) => {
 const insertSale = async (s, client) => {
   const { rows } = await exec(client).query(
     `INSERT INTO sales (invoice_no, customer_id, sale_type, sale_date, discount, is_tax_invoice,
-                        bill_to_name, bill_to_address, bill_to_phone, bill_to_ntn, notes, created_by)
-     VALUES ($1, $2, $3, COALESCE($4, now()), $5, $6, $7, $8, $9, $10, $11, $12)
+                        bill_to_name, bill_to_address, bill_to_phone, bill_to_ntn, notes, due_date, created_by)
+     VALUES ($1, $2, $3, COALESCE($4, now()), $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING *`,
     [s.invoiceNo, s.customerId, s.saleType, s.saleDate || null, s.discount, s.isTaxInvoice,
      s.billToName || null, s.billToAddress || null, s.billToPhone || null, s.billToNtn || null,
-     s.notes || null, s.createdBy || null]
+     s.notes || null, s.dueDate || null, s.createdBy || null]
   );
   return rows[0];
 };
 
 const findSale = async (id, client) => {
   const { rows } = await exec(client).query(
-    `SELECT s.*, c.name AS customer_name
+    `SELECT s.*, c.name AS customer_name,
+            (s.status = 'active' AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
+             AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0) AS overdue
        FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
       WHERE s.id = $1 AND s.deleted_at IS NULL`,
     [id]
   );
   return rows[0] || null;
+};
+
+/** Money still due on one sale (0 if void): total - paid - returns credited to the account. */
+const saleOutstanding = async (id) => {
+  const { rows } = await query(
+    `SELECT CASE WHEN s.status <> 'active' THEN 0
+            ELSE GREATEST(s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0), 0) END AS outstanding
+       FROM sales s WHERE s.id = $1`, [id]);
+  return rows[0] ? Number(rows[0].outstanding) : 0;
 };
 
 const listSales = async ({ customerId, saleType, status, from, to, limit, offset }) => {
@@ -198,8 +222,11 @@ const listSales = async ({ customerId, saleType, status, from, to, limit, offset
   if (to) { params.push(to); where.push(`s.sale_date <= $${params.length}::timestamptz`); }
   const whereSql = where.join(' AND ');
   const { rows } = await query(
-    `SELECT s.id, s.invoice_no, s.customer_id, c.name AS customer_name, s.sale_type, s.sale_date,
-            s.subtotal, s.discount, s.total, s.paid_amount, s.payment_status, s.status, s.is_tax_invoice, s.created_at
+    `SELECT s.id, s.invoice_no, s.customer_id, c.name AS customer_name, s.sale_type, s.sale_date, s.due_date,
+            s.subtotal, s.discount, s.total, s.paid_amount, s.payment_status, s.status, s.is_tax_invoice, s.created_at,
+            (s.status = 'active' AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
+             AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0) AS overdue
        FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
       WHERE ${whereSql}
       ORDER BY s.sale_date DESC, s.invoice_no DESC
@@ -331,10 +358,10 @@ const getSalePayments = async (saleId) => {
 // ── Customer payments ────────────────────────────────────────────────────
 const insertCustomerPayment = async (p, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO customer_payments (receipt_no, customer_id, payment_date, amount, method, reference, notes, created_by)
-     VALUES ($1, $2, COALESCE($3, fn_shop_date(now())), $4, $5, $6, $7, $8)
+    `INSERT INTO customer_payments (receipt_no, customer_id, payment_date, amount, method, reference, notes, created_by, direction)
+     VALUES ($1, $2, COALESCE($3, fn_shop_date(now())), $4, $5, $6, $7, $8, $9)
      RETURNING id, receipt_no`,
-    [p.receiptNo, p.customerId, p.paymentDate || null, p.amount, p.method, p.reference || null, p.notes || null, p.createdBy || null]
+    [p.receiptNo, p.customerId, p.paymentDate || null, p.amount, p.method, p.reference || null, p.notes || null, p.createdBy || null, p.direction || 'in']
   );
   return rows[0];
 };
@@ -343,6 +370,56 @@ const insertCustomerPaymentAllocation = async ({ paymentId, saleId, amount }, cl
   const { rows } = await exec(client).query(
     `INSERT INTO customer_payment_allocations (payment_id, sale_id, amount)
      VALUES ($1, $2, $3) RETURNING id`,
+    [paymentId, saleId, amount]
+  );
+  return rows[0];
+};
+
+const shopDate = async (client) => {
+  const { rows } = await exec(client).query(`SELECT fn_shop_date(now())::text AS d`);
+  return String(rows[0].d).slice(0, 10);
+};
+
+const setSaleDueDate = async (id, dueDate, client) => {
+  await exec(client).query(`UPDATE sales SET due_date = $2, updated_at = now() WHERE id = $1`, [id, dueDate]);
+};
+
+// Active receipts that still have money not tied to an invoice, oldest first.
+const unallocatedPayments = async (customerId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT cp.id, (cp.amount - COALESCE(a.allocated, 0))::numeric(14,2) AS free
+       FROM customer_payments cp
+       LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
+                    FROM customer_payment_allocations x JOIN sales sv ON sv.id = x.sale_id AND sv.status = 'active'
+                   WHERE x.deleted_at IS NULL GROUP BY x.payment_id) a
+         ON a.payment_id = cp.id
+      WHERE cp.customer_id = $1 AND cp.status = 'active' AND cp.deleted_at IS NULL AND cp.direction = 'in'
+        AND cp.amount - COALESCE(a.allocated, 0) > 0
+      ORDER BY cp.payment_date, cp.created_at, cp.receipt_no`,
+    [customerId]
+  );
+  return rows;
+};
+
+// Money we already paid back to the customer. It used up part of their on-account money.
+const customerPayoutTotal = async (customerId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) AS total
+       FROM customer_payments
+      WHERE customer_id = $1 AND direction = 'out' AND status = 'active' AND deleted_at IS NULL`,
+    [customerId]
+  );
+  return Number(rows[0].total);
+};
+
+// Add to an existing allocation for the same receipt+invoice, or insert a new one.
+const addCustomerPaymentAllocation = async ({ paymentId, saleId, amount }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO customer_payment_allocations (payment_id, sale_id, amount)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (payment_id, sale_id) WHERE deleted_at IS NULL
+     DO UPDATE SET amount = customer_payment_allocations.amount + EXCLUDED.amount, updated_at = now()
+     RETURNING id`,
     [paymentId, saleId, amount]
   );
   return rows[0];
@@ -408,7 +485,8 @@ module.exports = {
   nextInvoiceNo, nextReceiptNo,
   listCustomers, findCustomer, createCustomer, updateCustomer, softDeleteCustomer, insertCustomerOpeningBalance,
   customerLedger, customerOpenSales, listCustomerPayments,
-  insertSale, findSale, listSales, updateSaleNotes, voidSale,
+  insertSale, findSale, saleOutstanding, listSales, updateSaleNotes, voidSale, shopDate, setSaleDueDate,
+  unallocatedPayments, customerPayoutTotal, addCustomerPaymentAllocation,
   findProductUnit, findSpecialPrice, customerBalance, hasPermission,
   insertSaleItem, selectFifoBatches, insertSaleMovement,
   getSaleItemsWithProfit, getSalePayments,

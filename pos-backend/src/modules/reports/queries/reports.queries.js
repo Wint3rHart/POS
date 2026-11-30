@@ -153,7 +153,12 @@ const dashboardSales = async () => {
        (SELECT COALESCE(SUM(outstanding),0)::numeric(14,2) FROM v_open_sales) AS receivables,
        (SELECT COALESCE(SUM(outstanding),0)::numeric(14,2) FROM v_open_purchases) AS payables,
        (SELECT COUNT(*)::int FROM v_low_stock) AS low_stock_count,
-       (SELECT COUNT(*)::int FROM v_expiring_stock) AS expiring_count`
+       (SELECT COUNT(*)::int FROM v_expiring_stock) AS expiring_count,
+       (SELECT COUNT(DISTINCT s.customer_id)::int FROM sales s
+         WHERE s.status = 'active' AND s.deleted_at IS NULL AND s.customer_id IS NOT NULL
+           AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
+           AND s.total - s.paid_amount - COALESCE((SELECT SUM(rt.total) FROM sale_returns rt WHERE rt.sale_id = s.id
+                 AND rt.status = 'active' AND rt.deleted_at IS NULL AND rt.refund_mode = 'account_credit'), 0) > 0) AS overdue_customers`
   );
   return rows[0];
 };

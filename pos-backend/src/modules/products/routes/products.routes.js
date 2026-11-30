@@ -22,10 +22,11 @@ router.delete('/:id', authenticate, requirePermission('product.manage'), validat
 router.get('/:id/units', authenticate, requirePermission('product.view'), validate(v.idParam), controller.listUnits);
 router.post('/:id/units', authenticate, requirePermission('product.manage'), validate(v.createUnitSchema), controller.addUnit);
 router.patch('/:id/units/:unitId', authenticate, requirePermission('product.manage'), validate(v.updateUnitSchema), controller.updateUnit);
-router.delete('/:id/units/:unitId', authenticate, requirePermission('product.manage'), validate(v.updateUnitSchema), controller.deleteUnit);
+router.delete('/:id/units/:unitId', authenticate, requirePermission('product.manage'), validate(v.unitParams), controller.deleteUnit);
 
 // Stock of a product
 router.get('/:id/stock', authenticate, requirePermission('stock.view'), validate(v.idParam), controller.getProductStock);
+router.get('/:id/stock/movements', authenticate, requirePermission('stock.view'), validate(v.movementsSchema), controller.stockMovements);
 router.post('/:id/stock/opening', authenticate, requirePermission('stock.adjust'), validate(v.openingStockSchema), controller.openingStock);
 router.post('/:id/stock/open-pack', authenticate, requirePermission('stock.adjust'), validate(v.openPackSchema), controller.openPack);
 router.post('/:id/stock/adjust', authenticate, requirePermission('stock.adjust'), validate(v.adjustStockSchema), controller.adjustStock);

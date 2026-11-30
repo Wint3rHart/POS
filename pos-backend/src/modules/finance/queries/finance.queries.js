@@ -108,18 +108,24 @@ const listCashAdjustments = async ({ from, to, limit, offset }) => {
 };
 
 // ── Day closings ──────────────────────────────────────────────────────────
-const listDayClosings = async ({ limit, offset }) => {
+const DAY_COLS = `id, closing_date::text AS closing_date, opening_cash, expected_cash, counted_cash, difference, notes, closed_by, created_at`;
+
+const listDayClosings = async ({ date, limit, offset }) => {
+  const where = [`deleted_at IS NULL`];
+  const params = [];
+  if (date) { params.push(date); where.push(`closing_date = $${params.length}`); }
+  const whereSql = where.join(' AND ');
   const { rows } = await query(
-    `SELECT id, closing_date, opening_cash, expected_cash, counted_cash, difference, notes, closed_by, created_at
-       FROM day_closings WHERE deleted_at IS NULL ORDER BY closing_date DESC LIMIT $1 OFFSET $2`,
-    [limit, offset]
+    `SELECT ${DAY_COLS} FROM day_closings WHERE ${whereSql}
+      ORDER BY day_closings.closing_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset]
   );
-  const { rows: t } = await query(`SELECT COUNT(*)::int AS total FROM day_closings WHERE deleted_at IS NULL`);
+  const { rows: t } = await query(`SELECT COUNT(*)::int AS total FROM day_closings WHERE ${whereSql}`, params);
   return { rows, total: t[0].total };
 };
 
 const findDayClosing = async (id) => {
-  const { rows } = await query(`SELECT * FROM day_closings WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  const { rows } = await query(`SELECT ${DAY_COLS} FROM day_closings WHERE id = $1 AND deleted_at IS NULL`, [id]);
   return rows[0] || null;
 };
 
@@ -131,22 +137,34 @@ const findDayClosingByDate = async (date, client) => {
 const insertDayClosing = async (d, client) => {
   const { rows } = await exec(client).query(
     `INSERT INTO day_closings (closing_date, opening_cash, expected_cash, counted_cash, notes, closed_by)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${DAY_COLS}`,
     [d.closingDate, d.openingCash, d.expectedCash, d.countedCash, d.notes || null, d.closedBy || null]
   );
   return rows[0];
 };
 
+/** A closed day later than this one (its opening cash was built on this day's count). */
+const findLaterClosing = async (id, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT l.closing_date::text AS closing_date
+       FROM day_closings d JOIN day_closings l ON l.closing_date > d.closing_date AND l.deleted_at IS NULL
+      WHERE d.id = $1 ORDER BY l.closing_date LIMIT 1`,
+    [id]
+  );
+  return rows[0] || null;
+};
+
 const reopenDayClosing = async (id, client) => {
   const { rows } = await exec(client).query(
-    `UPDATE day_closings SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, closing_date`,
+    `UPDATE day_closings SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL
+     RETURNING id, closing_date::text AS closing_date`,
     [id]
   );
   return rows[0] || null;
 };
 
 const todayShopDate = async (client) => {
-  const { rows } = await exec(client).query(`SELECT fn_shop_date(now()) AS d`);
+  const { rows } = await exec(client).query(`SELECT fn_shop_date(now())::text AS d`);
   return rows[0].d;
 };
 
@@ -155,5 +173,5 @@ module.exports = {
   listExpenses, findExpense, insertExpense, voidExpense,
   cashBook, cashSummary,
   insertCashAdjustment, listCashAdjustments,
-  listDayClosings, findDayClosing, findDayClosingByDate, insertDayClosing, reopenDayClosing, todayShopDate,
+  listDayClosings, findDayClosing, findDayClosingByDate, insertDayClosing, findLaterClosing, reopenDayClosing, todayShopDate,
 };

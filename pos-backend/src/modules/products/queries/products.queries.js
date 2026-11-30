@@ -321,7 +321,44 @@ const expiringStock = async () => {
   return rows;
 };
 
+// Stock history (the movement ledger). Running balances are computed per delivery over the FULL ledger,
+// so a filtered or paged view still shows the true "total after" for each row.
+// `corrections` = only manual corrections (adjustment / damage / expired). Newest first.
+const CORRECTION_TYPES = ['adjustment', 'damage', 'expired'];
+const listMovements = async ({ productId, batchId, type, corrections, limit, offset }) => {
+  const { rows } = await query(
+    `WITH ledger AS (
+       SELECT m.id, m.batch_id, m.movement_type, m.qty_base, m.sealed_delta, m.note, m.reversal_of,
+              m.created_at, m.created_by,
+              SUM(m.qty_base)      OVER w AS qty_after,
+              SUM(m.sealed_delta)  OVER w AS sealed_after
+         FROM stock_movements m
+        WHERE m.product_id = $1
+       WINDOW w AS (PARTITION BY m.batch_id ORDER BY m.created_at, m.id)
+     )
+     SELECT l.id, l.batch_id, l.movement_type, l.qty_base, l.sealed_delta, l.note, l.reversal_of,
+            l.created_at, l.qty_after, l.sealed_after,
+            (l.qty_after - l.qty_base) AS qty_before,
+            (l.sealed_after - l.sealed_delta) AS sealed_before,
+            u.name AS created_by_name,
+            b.unit_cost_base, b.received_date, b.expiry_date, b.pack_tracking, b.pack_size_base,
+            (l.qty_base * b.unit_cost_base)::numeric(14,2) AS cost_impact,
+            COUNT(*) OVER () AS total_rows
+       FROM ledger l
+       JOIN stock_batches b ON b.id = l.batch_id
+       LEFT JOIN users u ON u.id = l.created_by
+      WHERE ($2::uuid IS NULL OR l.batch_id = $2)
+        AND ($3::text IS NULL OR l.movement_type = $3)
+        AND ($4::boolean = FALSE OR l.movement_type = ANY($5::text[]))
+      ORDER BY l.created_at DESC, l.id DESC
+      LIMIT $6 OFFSET $7`,
+    [productId, batchId || null, type || null, !!corrections, CORRECTION_TYPES, limit, offset]
+  );
+  return rows;
+};
+
 module.exports = {
+  listMovements,
   listCategories, createCategory, updateCategory, softDeleteCategory,
   listProducts, findProductById, getProductUnits, getProductStockSummary, getProductBatches,
   createProduct, updateProduct, softDeleteProduct,

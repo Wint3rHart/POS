@@ -72,13 +72,14 @@ const listCashAdjustmentsSchema = z.object({
 const createDayClosingSchema = z.object({
   body: z.object({
     closingDate: dateStr,
-    countedCash: z.number().min(0, 'counted cash cannot be negative'),
+    countedCash: z.number(), // may be negative when the books expect a negative drawer
     notes: z.string().max(500).optional(),
   }),
 });
 
 const listDayClosingsSchema = z.object({
   query: z.object({
+    date: dateStr.optional(), // only the closing for this exact day (used to tell if a day is already closed)
     page: z.coerce.number().int().min(1).optional().default(1),
     limit: z.coerce.number().int().min(1).max(200).optional().default(50),
   }),

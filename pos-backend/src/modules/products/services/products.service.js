@@ -319,7 +319,11 @@ const openingStock = async (productId, body, userId) =>
 
 // Manual correction. delta = change in base units; sealedDelta = change in sealed packs (e.g. a damaged
 // carton: delta -12, sealedDelta -1). sealedDelta alone (delta 0) re-seals / un-seals without changing the total.
-const adjustStock = async (productId, { batchId, delta = 0, sealedDelta = 0, reason }, userId) =>
+// kind: 'adjustment' (counting mistake, found stock, other) | 'damage' | 'expired' (the last two only remove stock).
+// Every correction is a permanent row in the stock ledger (who, when, why, before -> after, cost impact) and is
+// listed by GET /products/:id/stock/movements. Corrections are never edited or deleted: to undo one, make a new
+// correction in the opposite direction.
+const adjustStock = async (productId, { batchId, delta = 0, sealedDelta = 0, kind = 'adjustment', reason }, userId) =>
   withWriteTx(async (client) => {
     const batch = await q.getBatch(batchId, client);
     if (!batch || batch.product_id !== productId) {
@@ -328,16 +332,63 @@ const adjustStock = async (productId, { batchId, delta = 0, sealedDelta = 0, rea
     if (sealedDelta !== 0 && (batch.pack_tracking !== 'tracked' || batch.pack_size_base === null)) {
       throw ApiError.badRequest('This delivery was not counted in bags/cartons, so the number of unopened ones cannot be changed here');
     }
+    const before = Number(batch.qty_remaining);
+    const beforeSealed = Number(batch.sealed_qty);
+    // A correction may remove what is on the shelf but must never push a delivery below zero. (Overselling from an
+    // offline device may leave a negative batch; a manual correction is not allowed to make that worse.)
+    if (delta < 0 && r3(before + delta) < 0) {
+      throw ApiError.badRequest(
+        `This delivery only has ${before} left. You cannot remove ${Math.abs(delta)}: that would make stock negative.`
+      );
+    }
     const mv = await q.createMovement(
-      { productId, batchId, movementType: 'adjustment', qty: delta, sealedDelta, note: reason, createdBy: userId },
+      { productId, batchId, movementType: kind, qty: delta, sealedDelta, note: reason, createdBy: userId },
       client
     );
     const fresh = await q.getBatch(batchId, client);
+    const unitCost = Number(batch.unit_cost_base);
     return {
-      batchId, movementId: mv.id, delta: Number(delta), sealedDelta,
+      batchId, movementId: mv.id, kind, delta: Number(delta), sealedDelta,
+      qtyBefore: before, qtyAfter: Number(fresh.qty_remaining),
+      sealedBefore: beforeSealed, sealedAfter: Number(fresh.sealed_qty),
       qtyRemaining: Number(fresh.qty_remaining), sealedQty: Number(fresh.sealed_qty),
+      costImpact: Math.round(Number(delta) * unitCost * 100) / 100,
+      note: reason, createdAt: mv.created_at,
     };
   });
+
+const toMovement = (r) => ({
+  id: r.id,
+  batchId: r.batch_id,
+  type: r.movement_type,
+  isCorrection: ['adjustment', 'damage', 'expired'].includes(r.movement_type),
+  isReversal: !!r.reversal_of,
+  qtyBase: Number(r.qty_base),
+  sealedDelta: Number(r.sealed_delta),
+  qtyBefore: Number(r.qty_before),
+  qtyAfter: Number(r.qty_after),
+  sealedBefore: Number(r.sealed_before),
+  sealedAfter: Number(r.sealed_after),
+  costImpact: Number(r.cost_impact),
+  note: r.note,
+  createdAt: r.created_at,
+  createdByName: r.created_by_name || null,
+  batch: {
+    receivedDate: r.received_date,
+    expiryDate: r.expiry_date,
+    unitCostBase: Number(r.unit_cost_base),
+    packTracking: r.pack_tracking,
+    packSizeBase: r.pack_size_base !== null ? Number(r.pack_size_base) : null,
+  },
+});
+
+// Stock history of one product (newest first). Where a correction's note appears.
+const listStockMovements = async (productId, { batchId, type, corrections = false, page = 1, limit = 25 }) => {
+  const prod = await q.findProductById(productId);
+  if (!prod) throw ApiError.notFound('Product not found');
+  const rows = await q.listMovements({ productId, batchId, type, corrections, limit, offset: (page - 1) * limit });
+  return { items: rows.map(toMovement), total: rows.length ? Number(rows[0].total_rows) : 0, page, limit };
+};
 
 // Open (break) sealed bags / cartons. Total stock does not change: sealed packs become loose quantity.
 const openPack = async (productId, { batchId, packs = 1, note }, userId) => {
@@ -397,5 +448,5 @@ module.exports = {
   listCategories, createCategory, updateCategory, deleteCategory,
   listProducts, getProduct, createProduct, updateProduct, deleteProduct,
   getUnits, addUnit, updateUnit, deleteUnit,
-  getProductStock, openingStock, adjustStock, openPack, lowStock, expiringStock,
+  getProductStock, listStockMovements, openingStock, adjustStock, openPack, lowStock, expiringStock,
 };

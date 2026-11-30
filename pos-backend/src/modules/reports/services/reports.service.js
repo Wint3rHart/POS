@@ -189,6 +189,7 @@ const dashboard = async () => {
     payables: num(s.payables),
     lowStockCount: s.low_stock_count,
     expiringCount: s.expiring_count,
+    overdueCustomers: s.overdue_customers,
   };
 };
 

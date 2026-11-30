@@ -185,7 +185,7 @@ const changePassword = async (userId, { currentPassword, newPassword }) => {
   if (!user) throw ApiError.notFound('User not found');
 
   const ok = await passwordService.verify(user.password_hash, currentPassword);
-  if (!ok) throw ApiError.unauthorized('Current password is incorrect');
+  if (!ok) throw ApiError.badRequest('Current password is incorrect');
 
   const newHash = await passwordService.hash(newPassword);
   await withWriteTx(async (client) => {

@@ -16,6 +16,12 @@ const requireActiveVendor = (v) => {
 };
 
 const round4 = (n) => Math.round(n * 10000) / 10000;
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100; // purchase_items.unit_cost is NUMERIC(14,2)
+
+// Documents and payments cannot be dated in the future (it would hide them from today's cash and khata).
+const noFutureDate = async (date, label, client) => {
+  if (date && date > (await q.shopDate(client))) throw ApiError.badRequest(`${label} cannot be in the future`);
+};
 
 // ── DTOs (snake_case -> camelCase) ───────────────────────────────────────
 const toVendor = (r) => ({
@@ -102,6 +108,10 @@ const updateVendor = async (id, patch) => {
 };
 
 const deleteVendor = async (id) => {
+  const v = await q.findVendor(id);
+  if (v && Math.abs(Number(v.balance)) > 0.004) {
+    throw ApiError.conflict(`This vendor still has a balance of ${Number(v.balance)} (positive = you owe them, negative = advance). Clear it before deleting, or mark the vendor inactive instead.`);
+  }
   const ok = await withWriteTx((c) => q.softDeleteVendor(id, c));
   if (!ok) throw ApiError.notFound('Vendor not found');
 };
@@ -148,9 +158,10 @@ const listPurchases = async ({ vendorId, status, from, to, page = 1, limit = 50 
 const getPurchase = async (id) => {
   const p = await q.findPurchase(id);
   if (!p) throw ApiError.notFound('Purchase not found');
-  const [items, payments] = await Promise.all([q.getPurchaseItems(id), q.getPurchasePayments(id)]);
+  const [items, payments, outstanding] = await Promise.all([q.getPurchaseItems(id), q.getPurchasePayments(id), q.purchaseOutstanding(id)]);
   return {
     ...toPurchase(p),
+    outstanding,
     items: items.map(toItem),
     payments: payments.map((r) => ({
       id: r.id,
@@ -169,6 +180,12 @@ const createPurchase = async (body, userId) =>
   withWriteTx(async (client) => {
     // 1. vendor
     requireActiveVendor(await q.findVendor(body.vendorId, client));
+    await noFutureDate(body.purchaseDate, 'The purchase date', client);
+    if (body.payment) await noFutureDate(body.payment.paymentDate, 'The payment date', client);
+    if (body.vendorInvoiceNo) {
+      const dup = await q.findActiveVendorBill(body.vendorId, body.vendorInvoiceNo, client);
+      if (dup) throw ApiError.conflict(`Vendor invoice "${body.vendorInvoiceNo}" is already recorded for this vendor as ${dup.purchase_no}. Open that purchase instead, or void it first.`);
+    }
 
     // 2. header (purchase_no generated here; purchase_date defaults to shop date)
     const purchaseNo = await q.nextPurchaseNo(client);
@@ -200,6 +217,12 @@ const createPurchase = async (body, userId) =>
         throw ApiError.badRequest(`Product "${unit.product_name}" tracks expiry; expiryDate is required on the line`);
       }
 
+      const unitCost = round2(it.unitCost); // same value the database stores, so cost-per-base and line totals agree
+      const qtyBase = round4(Number(it.qty) * Number(unit.factor_to_base));
+      if (unit.base_unit === 'piece' && !Number.isInteger(qtyBase)) {
+        throw ApiError.badRequest(`"${unit.product_name}" is counted in pieces, so ${it.qty} ${unit.label} does not come to a whole number of pieces (${qtyBase}).`);
+      }
+
       if (unit.is_sealed_pack && !Number.isInteger(Number(it.qty))) {
         throw ApiError.badRequest(
           `"${unit.label}" must be bought in whole numbers (1, 2, 3…). Buy the loose part separately as ${unit.base_unit}.`
@@ -213,12 +236,12 @@ const createPurchase = async (body, userId) =>
           productUnitId: it.productUnitId,
           qty: it.qty,
           factorToBase: Number(unit.factor_to_base), // snapshot; trg_fill_factor would fill NULL too
-          unitCost: it.unitCost,
+          unitCost,
         },
         client
       );
 
-      const unitCostBase = round4(it.unitCost / Number(unit.factor_to_base)); // cost per base unit -> profit reports
+      const unitCostBase = round4(unitCost / Number(unit.factor_to_base)); // cost per base unit -> profit reports
       const batch = await q.insertStockBatch(
         { productId: it.productId, purchaseItemId: item.id, expiryDate: it.expiryDate || null, unitCostBase, packSizeBase: unit.is_sealed_pack ? Number(unit.factor_to_base) : null },
         client
@@ -237,19 +260,24 @@ const createPurchase = async (body, userId) =>
         qty: it.qty,
         factorToBase: Number(unit.factor_to_base),
         qtyBase: Number(item.qty_base),
-        unitCost: it.unitCost,
+        unitCost,
         lineTotal: Number(item.line_total),
         batchId: batch.id,
         expiryDate: it.expiryDate || null,
       });
     }
 
+    // The database has no CHECK on the generated total, so a discount larger than the bill must be stopped here.
+    const fresh = await q.findPurchase(purchase.id, client); // subtotal/total now reflect the items
+    if (Number(fresh.total) < 0) {
+      throw ApiError.badRequest(`The discount (${body.discount}) is larger than the bill (${Number(fresh.subtotal) + Number(body.otherCharges || 0)}); the total cannot be negative`);
+    }
+
     // 4. optional inline payment (full or partial; must not exceed total).
     //    trg_refresh_paid -> fn_refresh_purchase_paid keeps paid_amount + payment_status correct.
     let payment = null;
     if (body.payment) {
-      const fresh = await q.findPurchase(purchase.id, client); // subtotal/total now reflect the items
-      if (body.payment.amount > Number(fresh.total)) {
+      if (round4(body.payment.amount) > round4(Number(fresh.total))) {
         throw ApiError.badRequest('Payment amount exceeds the purchase total');
       }
       const paymentNo = await q.nextPaymentNo(client);
@@ -283,7 +311,18 @@ const updatePurchase = async (id, { notes }) => {
 };
 
 const voidPurchase = async (id, { reason }, userId) => {
-  const r = await withWriteTx((c) => q.voidPurchase(id, userId, reason, c));
+  const r = await withWriteTx(async (c) => {
+    const existing = await q.findPurchase(id, c);
+    if (!existing) throw ApiError.notFound('Purchase not found');
+    if (existing.status === 'void') throw ApiError.conflict('This purchase is already void');
+    // Removing the stock of goods that were already sold would push the shelf count below zero.
+    const used = await q.purchaseStockUsed(id, c);
+    if (used.length) {
+      const names = [...new Set(used.map((u) => u.product_name))].slice(0, 5).join(', ');
+      throw ApiError.conflict(`Cannot void: part of this stock is already sold or used (${names}). Use "Return items" to send the remaining goods back to the vendor instead.`);
+    }
+    return q.voidPurchase(id, userId, reason, c);
+  });
   if (!r) throw ApiError.notFound('Purchase not found (or already void)');
   // trg_void_reverse_stock already inserted reversal movements; stock batches revert.
   return { id: r.id, status: 'void', reason };
@@ -292,25 +331,47 @@ const voidPurchase = async (id, { reason }, userId) => {
 // ── Vendor payments ──────────────────────────────────────────────────────
 const createPayment = async (vendorId, body, userId) =>
   withWriteTx(async (client) => {
-    requireActiveVendor(await q.findVendor(vendorId, client));
+    const direction = body.direction === 'in' ? 'in' : 'out';
+    const vendor = await q.findVendor(vendorId, client);
+    if (direction === 'in') {
+      // Receiving money back: only to clear an advance the vendor holds for us (a minus balance).
+      // An inactive vendor can still pay us back, so no active check here.
+      if (!vendor) throw ApiError.notFound('Vendor not found');
+      if ((body.allocations || []).length) throw ApiError.badRequest('Money received from a vendor cannot be applied to bills');
+      const theyOwe = round4(-Number(vendor.balance));
+      if (theyOwe <= 0) throw ApiError.conflict('This vendor does not owe us anything, so there is nothing to receive');
+      if (round4(body.amount) > theyOwe) {
+        throw ApiError.badRequest(`This vendor only owes us ${theyOwe}; cannot receive ${body.amount}`);
+      }
+    } else {
+      requireActiveVendor(vendor);
+    }
+
+    await noFutureDate(body.paymentDate, 'The payment date', client);
 
     let allocated = 0;
     const allocations = [];
     if (body.allocations && body.allocations.length) {
-      // Validate up front for a clean 400 (the deferred trg_check_vendor_payment
-      // also enforces this at COMMIT).
+      // Validate up front for a clean 400 (the deferred trg_check_vendor_payment also enforces the total).
+      const open = new Map((await q.vendorOpenPurchases(vendorId, client)).map((r) => [r.purchase_id, r]));
+      const seen = new Set();
       for (const a of body.allocations) {
-        const p = await q.getPurchaseForPayment(a.purchaseId, vendorId, client);
-        if (!p) throw ApiError.notFound(`Purchase ${a.purchaseId} not found`);
-        if (p.vendor_id !== vendorId) {
-          throw ApiError.badRequest('One of the purchases belongs to a different vendor');
+        if (seen.has(a.purchaseId)) throw ApiError.badRequest('The same bill appears twice in this payment');
+        seen.add(a.purchaseId);
+        const row = open.get(a.purchaseId);
+        if (!row) {
+          const p = await q.getPurchaseForPayment(a.purchaseId, vendorId, client);
+          if (!p) throw ApiError.notFound(`Purchase ${a.purchaseId} not found`);
+          if (p.vendor_id !== vendorId) throw ApiError.badRequest('One of the purchases belongs to a different vendor');
+          if (p.status !== 'active') throw ApiError.conflict(`Purchase ${a.purchaseId} is void; a payment cannot be allocated to it`);
+          throw ApiError.conflict('One of the bills is already fully paid');
         }
-        if (p.status !== 'active') {
-          throw ApiError.conflict(`Purchase ${a.purchaseId} is void; a payment cannot be allocated to it`);
+        if (round4(a.amount) > round4(Number(row.outstanding))) {
+          throw ApiError.badRequest(`${row.purchase_no} only has ${round4(Number(row.outstanding))} outstanding; cannot apply ${a.amount}`);
         }
         allocated += a.amount;
       }
-      if (allocated > body.amount) {
+      if (round4(allocated) > round4(body.amount)) {
         throw ApiError.badRequest(`Allocations (${round4(allocated)}) exceed the payment amount (${body.amount})`);
       }
     }
@@ -326,11 +387,12 @@ const createPayment = async (vendorId, body, userId) =>
         reference: body.reference,
         notes: body.notes,
         createdBy: userId,
+        direction,
       },
       client
     );
 
-    if (body.allocations && body.allocations.length) {
+    if (direction === 'out' && body.allocations && body.allocations.length) {
       for (const a of body.allocations) {
         const row = await q.insertAllocation({ paymentId: pay.id, purchaseId: a.purchaseId, amount: a.amount }, client);
         allocations.push({ id: row.id, purchaseId: a.purchaseId, amount: a.amount });
@@ -341,10 +403,11 @@ const createPayment = async (vendorId, body, userId) =>
       id: pay.id,
       paymentNo,
       vendorId,
+      direction,
       amount: body.amount,
       method: body.method,
       reference: body.reference || null,
-      unallocated: round4(body.amount - allocated), // > 0 means an advance left on the vendor
+      unallocated: direction === 'in' ? 0 : round4(body.amount - allocated), // > 0 means an advance left on the vendor
       allocations,
     };
   });
@@ -361,8 +424,9 @@ const listVendorPayments = async (vendorId) => {
     method: r.method,
     reference: r.reference,
     status: r.status,
+    direction: r.direction, // 'out' = paid to the vendor, 'in' = received from the vendor
     allocated: Number(r.allocated),
-    unallocated: Number(r.amount) - Number(r.allocated),
+    unallocated: r.direction === 'in' ? 0 : Number(r.amount) - Number(r.allocated),
     createdAt: r.created_at,
   }));
 };

@@ -10,6 +10,6 @@ const v = require('../validators/products.validator');
 router.get('/', authenticate, requirePermission('product.view'), controller.listCategories);
 router.post('/', authenticate, requirePermission('product.manage'), validate(v.createCategorySchema), controller.createCategory);
 router.patch('/:id', authenticate, requirePermission('product.manage'), validate(v.updateCategorySchema), controller.updateCategory);
-router.delete('/:id', authenticate, requirePermission('product.manage'), validate(v.updateCategorySchema), controller.deleteCategory);
+router.delete('/:id', authenticate, requirePermission('product.manage'), validate(v.idParam), controller.deleteCategory);
 
 module.exports = router;

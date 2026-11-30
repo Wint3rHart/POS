@@ -146,9 +146,9 @@ const listCashAdjustments = async ({ from, to, page = 1, limit = 50 }) => {
 };
 
 // ── Day closings ──────────────────────────────────────────────────────────
-const listDayClosings = async ({ page = 1, limit = 50 }) => {
+const listDayClosings = async ({ date, page = 1, limit = 50 }) => {
   const offset = (page - 1) * limit;
-  const { rows, total } = await q.listDayClosings({ limit, offset });
+  const { rows, total } = await q.listDayClosings({ date, limit, offset });
   return {
     items: rows.map((r) => ({
       id: r.id,
@@ -219,7 +219,12 @@ const closeDay = async (body, userId) =>
   });
 
 const reopenDayClosing = async (id) => {
-  const r = await withWriteTx((c) => q.reopenDayClosing(id, c));
+  const r = await withWriteTx(async (c) => {
+    // Later days start from this day's counted cash, so reopen the newest closed day first.
+    const later = await q.findLaterClosing(id, c);
+    if (later) throw ApiError.conflict(`${later.closing_date} is closed after this day. Reopen the later day first, then this one.`);
+    return q.reopenDayClosing(id, c);
+  });
   if (!r) throw ApiError.notFound('Day closing not found (or already reopened)');
   return { id: r.id, closingDate: r.closing_date, status: 'reopened' };
 };

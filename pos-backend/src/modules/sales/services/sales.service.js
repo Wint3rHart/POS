@@ -13,6 +13,14 @@ const ApiError = require('../../../utils/ApiError');
 
 const r3 = (n) => Math.round(n * 1000) / 1000; // stock_batches.qty_base is NUMERIC(14,3)
 const round4 = (n) => Math.round(n * 10000) / 10000;
+const ymd = (v) => {
+  if (!v) return null;
+  if (v instanceof Date) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+  }
+  return String(v).slice(0, 10);
+};
 
 // A customer who is switched off (is_active = false) cannot be billed or take payments.
 const requireActiveCustomer = (c) => {
@@ -38,6 +46,7 @@ const toCustomer = (r) => ({
   notes: r.notes,
   isActive: r.is_active,
   balance: r.balance !== undefined ? Number(r.balance) : null, // + = owes us, - = advance
+  overdueCount: Number(r.overdue_count || 0),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -55,6 +64,9 @@ const toSale = (r) => ({
   total: Number(r.total),
   paidAmount: Number(r.paid_amount),
   paymentStatus: r.payment_status,
+  dueDate: ymd(r.due_date),
+  overdue: r.overdue === true,
+  voidReason: r.void_reason || null,
   isTaxInvoice: r.is_tax_invoice,
   billTo: r.bill_to_name
     ? { name: r.bill_to_name, address: r.bill_to_address, phone: r.bill_to_phone, ntn: r.bill_to_ntn }
@@ -65,9 +77,9 @@ const toSale = (r) => ({
 });
 
 // ── Customers ────────────────────────────────────────────────────────────
-const listCustomers = async ({ q: term, customerType, isActive, page = 1, limit = 50 }) => {
+const listCustomers = async ({ q: term, customerType, isActive, overdue, page = 1, limit = 50 }) => {
   const offset = (page - 1) * limit;
-  const { rows, total } = await q.listCustomers({ q: term, customerType, isActive, limit, offset });
+  const { rows, total } = await q.listCustomers({ q: term, customerType, isActive, overdue, limit, offset });
   return { items: rows.map(toCustomer), total, page, limit };
 };
 
@@ -122,6 +134,8 @@ const customerOpenSales = async (id) => {
     invoiceNo: r.invoice_no,
     saleType: r.sale_type,
     saleDate: r.sale_date,
+    dueDate: ymd(r.due_date),
+    overdue: r.overdue === true,
     total: Number(r.total),
     paidAmount: Number(r.paid_amount),
     returnedAsCredit: Number(r.returned),
@@ -140,9 +154,10 @@ const listSales = async ({ customerId, saleType, status, from, to, page = 1, lim
 const getSale = async (id) => {
   const s = await q.findSale(id);
   if (!s) throw ApiError.notFound('Sale not found');
-  const [items, payments] = await Promise.all([q.getSaleItemsWithProfit(id), q.getSalePayments(id)]);
+  const [items, payments, outstanding] = await Promise.all([q.getSaleItemsWithProfit(id), q.getSalePayments(id), q.saleOutstanding(id)]);
   return {
     ...toSale(s),
+    outstanding,
     items: items.map((r) => ({
       id: r.id,
       productId: r.product_id,
@@ -325,6 +340,17 @@ const createSale = async (body, userId) =>
       payment = { id: pay.id, receiptNo, amount: Number(payAmount), method: body.payment.method, allocatedTo: sale.id };
     }
 
+    // Anything left unpaid on a customer account must have a date it is due by.
+    const paidNow = payment ? round4(Number(payment.amount)) : 0;
+    if (!isWalkIn && round4(total - paidNow) > 0) {
+      if (!body.dueDate) {
+        throw ApiError.badRequest('A sale that is not paid in full needs a due date (the date this balance must be paid by)');
+      }
+      const shopToday = await q.shopDate(client);
+      if (body.dueDate < shopToday) throw ApiError.badRequest('Due date cannot be before today');
+      await q.setSaleDueDate(sale.id, body.dueDate, client);
+    }
+
     // Credit limit: a registered customer's balance (after this sale and any payment
     // taken now, all in the same tx) may not exceed credit_limit unless the user holds
     // credit.override (manager/admin). NULL limit = unlimited.
@@ -360,20 +386,44 @@ const voidSale = async (id, { reason }, userId) => {
 // ── Customer payments ────────────────────────────────────────────────────
 const createPayment = async (customerId, body, userId) =>
   withWriteTx(async (client) => {
-    requireActiveCustomer(await q.findCustomer(customerId, client));
+    const direction = body.direction === 'out' ? 'out' : 'in';
+    const customer = await q.findCustomer(customerId, client);
+    if (direction === 'out') {
+      // Paying money back: only to clear what WE owe the customer (a minus balance). An inactive
+      // customer can still be paid back, so no active check here.
+      if (!customer) throw ApiError.notFound('Customer not found');
+      if ((body.allocations || []).length) throw ApiError.badRequest('Money paid to a customer cannot be applied to invoices');
+      const owed = round4(-Number(await q.customerBalance(customerId, client)));
+      if (owed <= 0) throw ApiError.conflict('We do not owe this customer anything, so there is nothing to pay back');
+      if (round4(body.amount) > owed) {
+        throw ApiError.badRequest(`We only owe this customer ${owed}; cannot pay back ${body.amount}`);
+      }
+    } else {
+      requireActiveCustomer(customer);
+    }
+    const applied = (body.allocations || []).some((a) => Number(a.amount) > 0);
+    if (direction === 'in' && !applied && !String(body.notes || '').trim()) {
+      throw ApiError.badRequest('A note is required when the payment is not applied to an invoice');
+    }
 
     let allocated = 0;
     const allocations = [];
     if (body.allocations && body.allocations.length) {
-      // Pre-check for a clean 400 (the deferred trg_check_customer_payment also enforces this).
+      const open = new Map((await q.customerOpenSales(customerId, client)).map((r) => [r.id, r]));
+      const seen = new Set();
       for (const a of body.allocations) {
-        const s = await q.getSaleForPayment(a.saleId, customerId, client);
-        if (!s) throw ApiError.notFound(`Sale ${a.saleId} not found`);
-        if (s.customer_id !== customerId) {
-          throw ApiError.badRequest('One of the sales belongs to a different customer');
+        if (seen.has(a.saleId)) throw ApiError.badRequest('The same invoice appears twice in this payment');
+        seen.add(a.saleId);
+        const row = open.get(a.saleId);
+        if (!row) {
+          const s = await q.getSaleForPayment(a.saleId, customerId, client);
+          if (!s) throw ApiError.notFound(`Sale ${a.saleId} not found`);
+          if (s.customer_id !== customerId) throw ApiError.badRequest('One of the sales belongs to a different customer');
+          if (s.status !== 'active') throw ApiError.conflict(`Sale ${a.saleId} is void; a payment cannot be allocated to it`);
+          throw ApiError.conflict('One of the invoices is already fully paid');
         }
-        if (s.status !== 'active') {
-          throw ApiError.conflict(`Sale ${a.saleId} is void; a payment cannot be allocated to it`);
+        if (round4(a.amount) > round4(Number(row.outstanding))) {
+          throw ApiError.badRequest(`${row.invoice_no} only has ${round4(Number(row.outstanding))} outstanding; cannot apply ${a.amount}`);
         }
         allocated += a.amount;
       }
@@ -393,11 +443,12 @@ const createPayment = async (customerId, body, userId) =>
         reference: body.reference,
         notes: body.notes,
         createdBy: userId,
+        direction,
       },
       client
     );
 
-    if (body.allocations && body.allocations.length) {
+    if (direction === 'in' && body.allocations && body.allocations.length) {
       for (const a of body.allocations) {
         const row = await q.insertCustomerPaymentAllocation({ paymentId: pay.id, saleId: a.saleId, amount: a.amount }, client);
         allocations.push({ id: row.id, saleId: a.saleId, amount: a.amount });
@@ -408,11 +459,61 @@ const createPayment = async (customerId, body, userId) =>
       id: pay.id,
       receiptNo,
       customerId,
+      direction,
       amount: body.amount,
       method: body.method,
       reference: body.reference || null,
-      unallocated: round4(body.amount - allocated), // > 0 means an advance left on the customer
+      unallocated: direction === 'out' ? 0 : round4(body.amount - allocated), // > 0 means money on the account, not tied to an invoice
       allocations,
+    };
+  });
+
+// Spend unallocated receipts (oldest first) against chosen open invoices so those
+// invoices show as paid. The money was already received; this only ties it to bills.
+const clearInvoices = async (customerId, { saleIds }) =>
+  withWriteTx(async (client) => {
+    requireActiveCustomer(await q.findCustomer(customerId, client));
+    const unique = [...new Set(saleIds)];
+    const open = await q.customerOpenSales(customerId, client);
+    const byId = new Map(open.map((r) => [r.id, r]));
+    const targets = unique.map((id) => {
+      const s = byId.get(id);
+      if (!s) throw ApiError.badRequest('One of the invoices is not an open invoice for this customer');
+      return s;
+    });
+    const need = round4(targets.reduce((sum, t) => sum + Number(t.outstanding), 0));
+    const credits = (await q.unallocatedPayments(customerId, client)).map((r) => ({ id: r.id, left: round4(Number(r.free)) }));
+    // Money already paid back to the customer is no longer sitting on the account.
+    let paidBack = round4(await q.customerPayoutTotal(customerId, client));
+    for (const c of credits) {
+      if (paidBack <= 0) break;
+      const d = Math.min(c.left, paidBack);
+      c.left = round4(c.left - d);
+      paidBack = round4(paidBack - d);
+    }
+    const available = round4(credits.reduce((sum, c) => sum + c.left, 0));
+    if (available + 0.001 < need) {
+      throw ApiError.badRequest(
+        `On-account payments cover ${available}, but the selected invoices need ${need}. Receive more without an invoice, or select fewer invoices.`
+      );
+    }
+    const applied = [];
+    for (const t of targets) {
+      let left = round4(Number(t.outstanding));
+      for (const c of credits) {
+        if (left <= 0) break;
+        if (c.left <= 0) continue;
+        const take = round4(Math.min(left, c.left));
+        await q.addCustomerPaymentAllocation({ paymentId: c.id, saleId: t.id, amount: take }, client);
+        c.left = round4(c.left - take);
+        left = round4(left - take);
+        applied.push({ saleId: t.id, paymentId: c.id, amount: take });
+      }
+    }
+    return {
+      cleared: targets.map((t) => ({ id: t.id, invoiceNo: t.invoice_no })),
+      applied,
+      unallocatedLeft: round4(credits.reduce((sum, c) => sum + c.left, 0)),
     };
   });
 
@@ -427,9 +528,11 @@ const listCustomerPayments = async (customerId) => {
     amount: Number(r.amount),
     method: r.method,
     reference: r.reference,
+    notes: r.notes,
     status: r.status,
+    direction: r.direction, // 'in' = received from the customer, 'out' = paid to the customer
     allocated: Number(r.allocated),
-    unallocated: Number(r.amount) - Number(r.allocated),
+    unallocated: r.direction === 'out' ? 0 : Number(r.amount) - Number(r.allocated),
     createdAt: r.created_at,
   }));
 };
@@ -473,5 +576,5 @@ module.exports = {
   voidCustomerPayment, listCustomerPrices, setCustomerPrice, removeCustomerPrice,
   listCustomers, getCustomer, createCustomer, updateCustomer, deleteCustomer, customerLedger, customerOpenSales,
   listSales, getSale, createSale, updateSale, voidSale,
-  createPayment, listCustomerPayments,
+  createPayment, listCustomerPayments, clearInvoices,
 };

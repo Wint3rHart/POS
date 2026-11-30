@@ -32,6 +32,9 @@ exports.listCustomerPayments = asyncHandler(async (req, res) => {
 exports.createPayment = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data: await svc.createPayment(req.params.id, req.body, req.user.id) });
 });
+exports.clearInvoices = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.clearInvoices(req.params.id, req.body) });
+});
 
 // ── Sales ────────────────────────────────────────────────────────────────
 exports.listSales = asyncHandler(async (req, res) => {

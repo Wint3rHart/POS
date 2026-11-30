@@ -55,6 +55,9 @@ exports.deleteUnit = asyncHandler(async (req, res) => {
 exports.getProductStock = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.getProductStock(req.params.id) });
 });
+exports.stockMovements = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.listStockMovements(req.params.id, req.query) });
+});
 exports.openingStock = asyncHandler(async (req, res) => {
   res.status(201).json({
     success: true,

@@ -16,14 +16,11 @@ const { pool } = require('../config/db');
       )`);
     const { rows } = await client.query('SELECT name FROM schema_migrations');
     const applied = new Set(rows.map((r) => r.name));
-    // 001_superstore_schema.sql was an older copy of the same baseline. A database that recorded
-    // that name already has the baseline, so 001_init_schema.sql must not be applied on top of it.
-   // The two 001_ files are the same baseline under different names.
-// If either was recorded, treat both as applied.
-if (applied.has('001_superstore_schema.sql') || applied.has('001_init_schema.sql')) {
-  applied.add('001_superstore_schema.sql');
-  applied.add('001_init_schema.sql');
-}
+    // 001_superstore_schema.sql and 001_init_schema.sql are the same baseline under two names.
+    // If either is recorded (or has just been applied), the other must never run on top of it.
+    const BASELINE = ['001_init_schema.sql', '001_superstore_schema.sql'];
+    const markApplied = (file) => { applied.add(file); if (BASELINE.includes(file)) BASELINE.forEach((f) => applied.add(f)); };
+    [...applied].forEach(markApplied);
 
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
     for (const file of files) {
@@ -34,6 +31,7 @@ if (applied.has('001_superstore_schema.sql') || applied.has('001_init_schema.sql
         await client.query(fs.readFileSync(path.join(dir, file), 'utf8'));
         await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [file]);
         await client.query('COMMIT');
+        markApplied(file);
       } catch (err) {
         await client.query('ROLLBACK');
         throw err;

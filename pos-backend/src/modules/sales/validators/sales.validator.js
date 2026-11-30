@@ -50,6 +50,7 @@ const listCustomersSchema = z.object({
     q: z.string().trim().max(100).optional(),
     customerType: z.enum(['individual', 'shopkeeper', 'retailer', 'wholesaler']).optional(),
     isActive: z.enum(['true', 'false']).optional().transform((v) => (v === undefined ? undefined : v === 'true')),
+    overdue: z.enum(['true', 'false']).optional().transform((v) => (v === undefined ? undefined : v === 'true')),
     page: z.coerce.number().int().min(1).optional().default(1),
     limit: z.coerce.number().int().min(1).max(200).optional().default(50),
   }),
@@ -76,6 +77,7 @@ const createSaleSchema = z.object({
       .object({ name: z.string().max(150), address: z.string().max(300).optional(), phone: z.string().max(30).optional(), ntn: z.string().trim().max(30).optional() })
       .optional(),
     notes: z.string().max(500).optional(),
+    dueDate: dateStr.optional(), // required by the service when the sale is not paid in full
     items: z.array(itemBody).min(1, 'a sale needs at least one item').max(500),
     payment: z
       .object({
@@ -117,10 +119,30 @@ const createPaymentSchema = z.object({
   body: z.object({
     amount: z.number().positive('amount must be > 0'),
     method: payMethod,
+    // 'in' = received from the customer; 'out' = paid TO the customer (clears what we owe them).
+    direction: z.enum(['in', 'out']).optional().default('in'),
     reference: z.string().trim().max(100).optional(),
     notes: z.string().max(500).optional(),
     paymentDate: dateStr.optional(),
     allocations: z.array(z.object({ saleId: uuid, amount: z.number().positive() })).max(50).optional(),
+  }).superRefine((body, ctx) => {
+    if (body.direction === 'out') {
+      if ((body.allocations || []).length) {
+        ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'Money paid to a customer cannot be applied to invoices' });
+      }
+      return;
+    }
+    const applied = (body.allocations || []).some((a) => a.amount > 0);
+    if (!applied && !String(body.notes || '').trim()) {
+      ctx.addIssue({ code: 'custom', path: ['notes'], message: 'A note is required when the payment is not applied to an invoice' });
+    }
+  }),
+});
+
+const clearInvoicesSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({
+    saleIds: z.array(uuid).min(1, 'choose at least one invoice').max(50),
   }),
 });
 
@@ -140,5 +162,5 @@ const idParam = z.object({ params: z.object({ id: uuid }) });
 module.exports = {
   createCustomerSchema, updateCustomerSchema, listCustomersSchema,
   createSaleSchema, updateSaleSchema, voidSaleSchema, listSalesSchema,
-  createPaymentSchema, idParam, voidPaymentSchema, customerPriceParams, setCustomerPriceSchema,
+  createPaymentSchema, clearInvoicesSchema, idParam, voidPaymentSchema, customerPriceParams, setCustomerPriceSchema,
 };

@@ -66,6 +66,8 @@ const createUnitSchema = z.object({
   body: unitBody,
 });
 
+const unitParams = z.object({ params: z.object({ id: uuid, unitId: uuid }) });
+
 const updateUnitSchema = z.object({
   params: z.object({ id: uuid, unitId: uuid }),
   body: z.object({
@@ -99,18 +101,44 @@ const openingStockSchema = z.object({
     }),
 });
 
+// Number of decimals actually present (0.001 -> 3). Rejects values the NUMERIC(14,3) column would silently round.
+const decimals = (n) => { const t = String(n); if (/e/i.test(t)) return 99; const i = t.indexOf('.'); return i < 0 ? 0 : t.length - i - 1; };
+
+// kind: what happened. "adjustment" = counting mistake / found stock / other (either sign);
+// "damage" and "expired" can only take stock OUT (the database enforces the same rule).
 const adjustStockSchema = z.object({
   params: z.object({ id: uuid }),
   body: z
     .object({
       batchId: uuid,
-      delta: z.number().optional().default(0), // change in base units (loose + packs together)
+      delta: z.number().finite().optional().default(0), // change in base units (loose + packs together)
       sealedDelta: z.number().int().optional().default(0), // change in sealed packs (when counting cartons/bags)
-      reason: z.string().trim().min(1).max(200),
+      kind: z.enum(['adjustment', 'damage', 'expired']).optional().default('adjustment'),
+      reason: z.string().trim().min(3, 'Write a short reason (at least 3 letters)').max(200),
     })
     .refine((b) => b.delta !== 0 || b.sealedDelta !== 0, {
       message: 'delta or sealedDelta must be non-zero (positive adds, negative removes)',
+    })
+    .refine((b) => decimals(b.delta) <= 3, { message: 'delta can have at most 3 decimal places', path: ['delta'] })
+    .refine((b) => Math.abs(b.delta) <= 1e9, { message: 'delta is too large', path: ['delta'] })
+    .refine((b) => b.kind === 'adjustment' || (b.delta <= 0 && b.sealedDelta <= 0), {
+      message: 'Damaged or expired stock can only be removed: use a negative number',
+      path: ['delta'],
     }),
+});
+
+// Stock history list. Page size is capped so one request can never pull the whole ledger.
+const movementsSchema = z.object({
+  params: z.object({ id: uuid }),
+  query: z.object({
+    batchId: uuid.optional(),
+    type: z
+      .enum(['opening', 'purchase', 'sale', 'sale_return', 'purchase_return', 'adjustment', 'damage', 'expired', 'open_pack'])
+      .optional(),
+    corrections: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
+    page: z.coerce.number().int().min(1).optional().default(1),
+    limit: z.coerce.number().int().min(1).max(100).optional().default(25),
+  }),
 });
 
 // Open (break) sealed bags / cartons so their contents can be sold loose.
@@ -145,7 +173,9 @@ module.exports = {
   updateUnitSchema,
   openingStockSchema,
   adjustStockSchema,
+  movementsSchema,
   openPackSchema,
   listProductsSchema,
   idParam,
+  unitParams,
 };

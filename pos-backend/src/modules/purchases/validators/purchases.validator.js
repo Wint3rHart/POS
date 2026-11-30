@@ -105,6 +105,8 @@ const createPaymentSchema = z.object({
   body: z.object({
     amount: z.number().positive('amount must be > 0'),
     method: payMethod,
+    // 'out' = we pay the vendor; 'in' = we RECEIVE money from the vendor (clears an advance they owe us).
+    direction: z.enum(['in', 'out']).optional().default('out'),
     reference: z.string().trim().max(100).optional(),
     notes: z.string().max(500).optional(),
     paymentDate: dateStr.optional(),
@@ -113,6 +115,10 @@ const createPaymentSchema = z.object({
     allocations: z
       .array(z.object({ purchaseId: uuid, amount: z.number().positive() }))
       .optional(),
+  }).superRefine((body, ctx) => {
+    if (body.direction === 'in' && (body.allocations || []).length) {
+      ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'Money received from a vendor cannot be applied to bills' });
+    }
   }),
 });
 

@@ -128,12 +128,40 @@ const vendorLedger = async (vendorId) => {
   return rows;
 };
 
-const vendorOpenPurchases = async (vendorId) => {
-  const { rows } = await query(
+const vendorOpenPurchases = async (vendorId, client) => {
+  const { rows } = await exec(client).query(
     `SELECT purchase_id, purchase_no, vendor_invoice_no, purchase_date, total, paid_amount,
             returned, outstanding, age_days
        FROM v_open_purchases WHERE vendor_id = $1 ORDER BY purchase_date`,
     [vendorId]
+  );
+  return rows;
+};
+
+const shopDate = async (client) => {
+  const { rows } = await exec(client).query(`SELECT fn_shop_date(now())::text AS d`);
+  return rows[0].d;
+};
+
+/** Money still due on one purchase (0 if void): total - paid - returns that reduced the balance. */
+const purchaseOutstanding = async (id) => {
+  const { rows } = await query(
+    `SELECT CASE WHEN p.status <> 'active' THEN 0
+            ELSE GREATEST(p.total - p.paid_amount - COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = p.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.settlement = 'reduce_balance'), 0), 0) END AS outstanding
+       FROM purchases p WHERE p.id = $1`, [id]);
+  return rows[0] ? Number(rows[0].outstanding) : 0;
+};
+
+/** Batches of this purchase that no longer hold everything that was bought (sold, adjusted, returned). */
+const purchaseStockUsed = async (id, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT pr.name AS product_name
+       FROM purchase_items pi
+       JOIN stock_batches b ON b.purchase_item_id = pi.id AND b.deleted_at IS NULL
+       JOIN products pr ON pr.id = pi.product_id
+      WHERE pi.purchase_id = $1 AND pi.deleted_at IS NULL AND b.qty_remaining < pi.qty_base`,
+    [id]
   );
   return rows;
 };
@@ -148,6 +176,16 @@ const insertPurchase = async (p, client) => {
      p.discount, p.otherCharges, p.notes || null, p.createdBy || null]
   );
   return rows[0];
+};
+
+/** An active bill from this vendor with the same vendor-invoice number (matches uq_purchases_vendor_bill). */
+const findActiveVendorBill = async (vendorId, invoiceNo, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT id, purchase_no FROM purchases
+      WHERE vendor_id = $1 AND lower(vendor_invoice_no) = lower($2) AND status = 'active' AND deleted_at IS NULL`,
+    [vendorId, String(invoiceNo).trim()]
+  );
+  return rows[0] || null;
 };
 
 const findPurchase = async (id, client) => {
@@ -271,10 +309,10 @@ const getPurchasePayments = async (purchaseId) => {
 // ── Vendor payments ──────────────────────────────────────────────────────
 const insertVendorPayment = async (p, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO vendor_payments (payment_no, vendor_id, payment_date, amount, method, reference, notes, created_by)
-     VALUES ($1, $2, COALESCE($3, fn_shop_date(now())), $4, $5, $6, $7, $8)
+    `INSERT INTO vendor_payments (payment_no, vendor_id, payment_date, amount, method, reference, notes, created_by, direction)
+     VALUES ($1, $2, COALESCE($3, fn_shop_date(now())), $4, $5, $6, $7, $8, $9)
      RETURNING id, payment_no`,
-    [p.paymentNo, p.vendorId, p.paymentDate || null, p.amount, p.method, p.reference || null, p.notes || null, p.createdBy || null]
+    [p.paymentNo, p.vendorId, p.paymentDate || null, p.amount, p.method, p.reference || null, p.notes || null, p.createdBy || null, p.direction || 'out']
   );
   return rows[0];
 };
@@ -300,10 +338,11 @@ const getPurchaseForPayment = async (purchaseId, vendorId, client) => {
 const listVendorPayments = async (vendorId) => {
   const { rows } = await query(
     `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.status, vp.created_at,
-            COALESCE(a.allocated, 0) AS allocated
+            vp.direction, COALESCE(a.allocated, 0) AS allocated
        FROM vendor_payments vp
-       LEFT JOIN (SELECT payment_id, SUM(amount) AS allocated
-                    FROM vendor_payment_allocations WHERE deleted_at IS NULL GROUP BY payment_id) a
+       LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
+                    FROM vendor_payment_allocations x JOIN purchases pv ON pv.id = x.purchase_id AND pv.status = 'active'
+                   WHERE x.deleted_at IS NULL GROUP BY x.payment_id) a
          ON a.payment_id = vp.id
       WHERE vp.vendor_id = $1 AND vp.deleted_at IS NULL
       ORDER BY vp.payment_date DESC, vp.payment_no DESC`,
@@ -328,7 +367,7 @@ module.exports = {
   nextPurchaseNo, nextPaymentNo,
   listVendors, findVendor, createVendor, updateVendor, softDeleteVendor, insertVendorOpeningBalance,
   vendorLedger, vendorOpenPurchases,
-  insertPurchase, findPurchase, listPurchases, updatePurchaseNotes, voidPurchase,
+  insertPurchase, findActiveVendorBill, shopDate, purchaseOutstanding, purchaseStockUsed, findPurchase, listPurchases, updatePurchaseNotes, voidPurchase,
   findProductUnit, insertPurchaseItem, insertStockBatch, insertPurchaseMovement,
   getPurchaseItems, getPurchasePayments,
   insertVendorPayment, insertAllocation, getPurchaseForPayment, listVendorPayments,
