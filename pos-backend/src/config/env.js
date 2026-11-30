@@ -17,7 +17,7 @@ const schema = z.object({
   DB_SSL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   DB_SSL_REJECT_UNAUTHORIZED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
-  JWT_ACCESS_SECRET: z
+  JWT_ACCESS: z
     .string()
     .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters')
     .refine(
@@ -46,7 +46,7 @@ module.exports = {
   db: { url: env.DATABASE_URL, ssl: env.DB_SSL, sslRejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED },
   trustProxy: env.TRUST_PROXY,
   jwt: {
-    accessSecret: env.JWT_ACCESS_SECRET,
+    accessSecret: env.JWT_ACCESS,
     accessExpiresIn: env.JWT_ACCESS_EXPIRES_IN,
     issuer: 'pos-backend',
     audience: 'pos-clients',
