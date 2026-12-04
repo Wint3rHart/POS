@@ -1,0 +1,25 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@/assets/*": [
+        "./assets/*"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts",
+    "src/app/(auth)/login.jsx",
+    "src/app/_layout.jsx",
+    "src/api/client.js",
+    "src/context/AuthContext.jsx",
+    "src/app/(app)/index.jsx"
+  ]
+}
