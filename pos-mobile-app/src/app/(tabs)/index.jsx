@@ -100,7 +100,7 @@ export default function DashboardScreen() {
 
                 {d ? (
                     <SectionCard title="Needs attention">
-                        {/* <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 8, borderBottomWidth: 1, borderColor: Colors.line }}>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 8, borderBottomWidth: 1, borderColor: Colors.line }}>
                             <Text style={{ color: Colors.ink2 }}>Products at or below reorder</Text>
                             <Text style={{ fontWeight: "700", color: d.lowStockCount ? Colors.danger : Colors.ink }}>{d.lowStockCount ?? 0}</Text>
                         </View>
@@ -111,8 +111,8 @@ export default function DashboardScreen() {
                         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingTop: 8 }}>
                             <Text style={{ color: Colors.ink2 }}>Opening cash today</Text>
                             <Text style={{ fontWeight: "700", color: Colors.ink }}>{fmtMoney(d.today?.cashOpening)}</Text>
-                        </View> */}
-                        <Text>Attention module</Text>
+                        </View>
+                        {/* <Text>Attention module</Text> */}
                     </SectionCard>
                 ) : null}
 
@@ -160,7 +160,7 @@ export default function DashboardScreen() {
                                     borderColor: Colors.line,
                                 }}
                             >
-                                {/* <View style={{ flex: 1, paddingRight: 10 }}>
+                                <View style={{ flex: 1, paddingRight: 10 }}>
                                     <Text style={{ fontWeight: "600", color: Colors.ink }}>{p.name}</Text>
                                     <Text style={{ fontSize: 12, color: Colors.ink3, marginTop: 2 }}>
                                         Alert at {fmtQty(p.reorderLevel)} {p.baseUnit}
@@ -168,8 +168,8 @@ export default function DashboardScreen() {
                                 </View>
                                 <Text style={{ fontWeight: "700", color: Colors.danger }}>
                                     {fmtQty(p.stockBase)} {p.baseUnit}
-                                </Text> */}
-                                <Text>Low stock module</Text>
+                                </Text>
+                                {/* <Text>Low stock module</Text> */}
                             </View>
                         ))
                     )}
