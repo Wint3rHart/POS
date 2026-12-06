@@ -1,5 +1,6 @@
 import { API_URL } from "../constants/config";
 import { session } from "../utils/storage";
+import { uuid } from "../utils/format";
 
 // Backend replies { success, data } or { success:false, message, errors } (same as the web app's lib/api.js).
 export class ApiError extends Error {
@@ -26,9 +27,10 @@ const qs = (params) => {
     return s ? `?${s}` : "";
 };
 
-async function send(method, path, { body, params, token } = {}) {
+async function send(method, path, { body, params, token, idempotencyKey } = {}) {
     const headers = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 15000);
     let res;
@@ -62,9 +64,14 @@ async function refreshTokens() {
     });
 }
 
-async function request(method, path, { body, params, auth = true } = {}, retried = false) {
+async function request(method, path, { body, params, idempotencyKey, auth = true } = {}, retried = false) {
     const s = session.get();
-    const { res, json } = await send(method, path, { body, params, token: auth ? s?.accessToken : null });
+    const { res, json } = await send(method, path, {
+        body,
+        params,
+        idempotencyKey,
+        token: auth ? s?.accessToken : null,
+    });
     const isAuthPath = /^\/auth\/(login|refresh|logout)/.test(path);
 
     if (res.status === 401 && auth && !isAuthPath) {
@@ -76,7 +83,7 @@ async function request(method, path, { body, params, auth = true } = {}, retried
                 if (e.status === 401 || e.status === 403) onSessionExpired(); // a network blip must NOT log you out
                 throw e;
             }
-            return request(method, path, { body, params, auth }, true);
+            return request(method, path, { body, params, idempotencyKey, auth }, true);
         }
         onSessionExpired();
     }
@@ -92,4 +99,5 @@ export const api = {
     post: (path, body, opts) => request("POST", path, { body, ...opts }),
     patch: (path, body) => request("PATCH", path, { body }),
     del: (path) => request("DELETE", path),
+    newKey: uuid,
 };
