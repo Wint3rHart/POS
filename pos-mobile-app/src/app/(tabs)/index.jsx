@@ -112,7 +112,6 @@ export default function DashboardScreen() {
                             <Text style={{ color: Colors.ink2 }}>Opening cash today</Text>
                             <Text style={{ fontWeight: "700", color: Colors.ink }}>{fmtMoney(d.today?.cashOpening)}</Text>
                         </View>
-                        {/* <Text>Attention module</Text> */}
                     </SectionCard>
                 ) : null}
 
@@ -169,7 +168,6 @@ export default function DashboardScreen() {
                                 <Text style={{ fontWeight: "700", color: Colors.danger }}>
                                     {fmtQty(p.stockBase)} {p.baseUnit}
                                 </Text>
-                                {/* <Text>Low stock module</Text> */}
                             </View>
                         ))
                     )}

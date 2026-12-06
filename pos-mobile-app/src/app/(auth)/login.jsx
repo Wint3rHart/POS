@@ -10,14 +10,23 @@ export default function LoginScreen() {
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
 
     const submit = async () => {
-        if (!username.trim() || !password) return Alert.alert("Enter your username and password");
+        if (!username.trim() || !password) {
+            const msg = "Enter your username and password";
+            setError(msg);
+            if (Platform.OS !== "web") Alert.alert(msg);
+            return;
+        }
         try {
+            setError("");
             setBusy(true);
             await login(username.trim(), password); // the Guard in _layout.jsx does the redirect
         } catch (e) {
-            Alert.alert("Sign in failed", e.full || e.message);
+            const msg = e.full || e.message || "Sign in failed";
+            setError(msg);
+            if (Platform.OS !== "web") Alert.alert("Sign in failed", msg);
         } finally {
             setBusy(false);
         }
@@ -32,6 +41,11 @@ export default function LoginScreen() {
                 </View>
                 <Text style={{ fontSize: 28, fontWeight: "800", color: Colors.ink }}>Owner sign in</Text>
                 <Text style={{ color: Colors.ink2, marginTop: 4, marginBottom: 24 }}>Use your admin username and password.</Text>
+                {error ? (
+                    <View style={{ backgroundColor: Colors.danger50, borderColor: Colors.danger, borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 16 }}>
+                        <Text style={{ color: Colors.danger, fontSize: 14, fontWeight: "600" }}>{error}</Text>
+                    </View>
+                ) : null}
                 <TextField label="Username" autoCapitalize="none" autoCorrect={false} autoComplete="username"
                     value={username} onChangeText={setUsername} />
                 <TextField label="Password" secureTextEntry autoCapitalize="none" autoComplete="current-password"
