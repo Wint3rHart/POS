@@ -6,14 +6,35 @@ const uuid = z.string().uuid('id must be a UUID');
 const { dateStr: makeDateStr } = require('../../../utils/dateStr');
 const dateStr = makeDateStr('expiryDate');
 
-// ── Categories ───────────────────────────────────────────────────────────
-const createCategorySchema = z.object({
-  body: z.object({ name: z.string().trim().min(1, 'name is required').max(80) }),
+// ── Category groups ──────────────────────────────────────────────────────
+const groupName = z.string().trim().min(1, 'name is required').max(80);
+
+const createGroupSchema = z.object({ body: z.object({ name: groupName }) });
+
+const updateGroupSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({ name: groupName }),
 });
 
+// ── Categories ───────────────────────────────────────────────────────────
+const createCategorySchema = z.object({
+  body: z.object({
+    name: z.string().trim().min(1, 'name is required').max(80),
+    groupId: uuid.optional().nullable(),
+  }),
+});
+
+// name and/or groupId (null = take the category out of its group)
 const updateCategorySchema = z.object({
   params: z.object({ id: uuid }),
-  body: z.object({ name: z.string().trim().min(1).max(80) }),
+  body: z
+    .object({
+      name: z.string().trim().min(1).max(80).optional(),
+      groupId: uuid.optional().nullable(),
+    })
+    .refine((b) => b.name !== undefined || b.groupId !== undefined, {
+      message: 'send name and/or groupId',
+    }),
 });
 
 // ── Products ─────────────────────────────────────────────────────────────
@@ -156,6 +177,7 @@ const listProductsSchema = z.object({
   query: z.object({
     q: z.string().trim().max(100).optional(),
     categoryId: uuid.optional(),
+    groupId: uuid.optional(),
     isActive: z.enum(['true', 'false']).optional().transform((v) => (v === undefined ? undefined : v === 'true')),
     page: z.coerce.number().int().min(1).optional().default(1),
     limit: z.coerce.number().int().min(1).max(100).optional().default(20),
@@ -165,6 +187,8 @@ const listProductsSchema = z.object({
 const idParam = z.object({ params: z.object({ id: uuid }) });
 
 module.exports = {
+  createGroupSchema,
+  updateGroupSchema,
   createCategorySchema,
   updateCategorySchema,
   createProductSchema,

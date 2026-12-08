@@ -59,6 +59,11 @@ export default function DayClosingPage() {
       <PageHeader title="Day closing" subtitle="Count the drawer, compare with what the books expect, then lock the day" />
       <Card>
         <CardHeader title="Close a day" />
+        <p className="border-b border-line px-4 py-3 text-sm text-ink-2">
+          <b className="text-ink">How it works:</b> take every note and coin out of the drawer and count them. Type that total below (cash only, not bank or cheque payments).
+          The system compares it with <b className="text-ink">Expected in drawer</b> = opening cash + cash received − cash paid out. The gap is your over or short.
+          Tomorrow's opening cash starts from the amount you counted today.
+        </p>
         <div className="grid gap-4 p-4 lg:grid-cols-2">
           <div>
             <Field label="Business day"><Input type="date" value={date} max={today()} onChange={(e) => e.target.value && setDate(e.target.value)} className="!w-auto" /></Field>
@@ -70,13 +75,14 @@ export default function DayClosingPage() {
             )}
           </div>
           <div className="space-y-3">
-            <Field label="Cash counted in the drawer (Rs)"><Input type="number" step="any" min="0" value={counted} onChange={(e) => setCounted(e.target.value)} disabled={!canClose || alreadyClosed} /></Field>
+            <Field label="Cash counted in the drawer (Rs)"><Input type="number" step="any" value={counted} onChange={(e) => setCounted(e.target.value)} disabled={!canClose || alreadyClosed} /></Field>
             {diff !== null && <p className={`rounded-md px-3 py-2 text-sm ${diff === 0 ? 'bg-pine-50 text-pine-800' : 'bg-danger-50 text-danger-600'}`}>{diff === 0 ? 'Drawer matches the books.' : diff > 0 ? `Drawer is ${fmtMoney(diff)} over.` : `Drawer is ${fmtMoney(Math.abs(diff))} short.`}</p>}
             <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Note (optional)" maxLength={500} disabled={!canClose || alreadyClosed} />
             {alreadyClosed && <p className="text-xs text-ink-2">This day is already closed. Reopen it below to correct it.</p>}
+            {!alreadyClosed && date === today() && <p className="text-xs text-ink-2">Closing today locks it: no more sales, payments or expenses can be entered for today unless you reopen the day. Close it when the shop shuts.</p>}
             {!canClose && <p className="text-xs text-ink-2">Only a manager or owner can close the day.</p>}
-            <Button disabled={!canClose || alreadyClosed || counted === '' || Number(counted) < 0} loading={close.isPending}
-              onClick={() => window.confirm(`Close ${fmtDate(date)}? Cash-related entries for that day will be locked.`) && close.mutate()}><LockKeyhole className="h-4 w-4" />Close {fmtDate(date)}</Button>
+            <Button disabled={!canClose || alreadyClosed || counted === '' || !Number.isFinite(Number(counted))} loading={close.isPending}
+              onClick={() => window.confirm(`Close ${fmtDate(date)} with Rs ${counted} counted${diff ? ` (${diff > 0 ? 'over' : 'short'} by Rs ${Math.abs(diff)})` : ''}? Sales, payments and expenses for that day will be locked.`) && close.mutate()}><LockKeyhole className="h-4 w-4" />Close {fmtDate(date)}</Button>
           </div>
         </div>
       </Card>

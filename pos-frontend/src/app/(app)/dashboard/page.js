@@ -24,6 +24,10 @@ export default function DashboardPage() {
     queryKey: ['reports', 'best-products', 'dash'], enabled: allowed,
     queryFn: () => api.get('/reports/best-products', { from: daysAgo(29), to: today(), limit: 5, sortBy: 'revenue' }),
   });
+  const cats = useQuery({
+    queryKey: ['reports', 'profit', 'category', 'dash'], enabled: allowed,
+    queryFn: () => api.get('/reports/profit', { groupBy: 'category', from: daysAgo(29), to: today() }),
+  });
   const low = useQuery({ queryKey: ['reports', 'low-stock'], queryFn: () => api.get('/reports/low-stock'), enabled: allowed });
 
   const chart = useMemo(() => {
@@ -42,7 +46,7 @@ export default function DashboardPage() {
       <PageHeader title="Dashboard" subtitle={`Business day ${fmtDate(d.date)}`} />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Today's sales" value={fmtMoney(d.today.sales)} sub={`${d.today.invoices} invoices`} />
-        <StatCard label="Today's profit" value={fmtMoney(d.today.profit)} tone="green" />
+        <StatCard label="Today's profit" value={fmtMoney(d.today.profit)} tone={d.today.profit < 0 ? 'red' : 'green'} sub="After discounts and returns, before shop expenses" />
         <StatCard label="Cash expected in drawer" value={fmtMoney(d.today.cashExpected)} sub={`In ${fmtNum(d.today.cashIn)} · Out ${fmtNum(d.today.cashOut)}`} />
         <StatCard label="Customers owe you" value={fmtMoney(d.receivables)} sub={`You owe vendors ${fmtMoney(d.payables)}`} />
       </div>
@@ -67,12 +71,23 @@ export default function DashboardPage() {
           <div className="divide-y divide-line text-sm">
             <Link href="/products?view=low" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Products at or below reorder level</span><b className={d.lowStockCount ? 'text-danger-500' : ''}>{d.lowStockCount}</b></Link>
             <Link href="/products?view=expiring" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Batches expiring soon</span><b className={d.expiringCount ? 'text-danger-500' : ''}>{d.expiringCount}</b></Link>
+            <Link href="/customers?due=overdue" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Customers past their due date</span><b className={d.overdueCustomers ? 'text-danger-500' : ''}>{d.overdueCustomers || 0}</b></Link>
             <Link href="/day-closing" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Opening cash today</span><b>{fmtMoney(d.today.cashOpening)}</b></Link>
           </div>
         </Card>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <Card>
+          <CardHeader title="Profit by category, last 30 days" />
+          <DataTable loading={cats.isLoading} rows={cats.data} rowKey="categoryName"
+            columns={[
+              { key: 'categoryName', header: 'Category', render: (r) => <b>{r.categoryName}</b> },
+              { key: 'revenue', header: 'Sales', align: 'right', render: (r) => fmtMoney(r.revenue) },
+              { key: 'profit', header: 'Profit', align: 'right', render: (r) => <b className={r.profit < 0 ? 'text-danger-500' : 'text-pine-700'}>{r.profit < 0 ? '− ' : ''}{fmtMoney(Math.abs(r.profit))}</b> },
+            ]} />
+          <Link href="/reports" className="block border-t border-line px-4 py-2 text-xs font-semibold text-pine-700">Full profit &amp; loss report →</Link>
+        </Card>
         <Card>
           <CardHeader title="Best sellers, last 30 days" />
           <DataTable loading={best.isLoading} rows={best.data}
@@ -81,7 +96,7 @@ export default function DashboardPage() {
               { key: 'productName', header: 'Product' },
               { key: 'qtyBase', header: 'Qty sold', align: 'right', render: (r) => `${fmtQty(r.qtyBase)} ${r.baseUnit}` },
               { key: 'revenue', header: 'Revenue', align: 'right', render: (r) => fmtMoney(r.revenue) },
-              { key: 'profit', header: 'Profit', align: 'right', render: (r) => fmtMoney(r.profit) },
+              { key: 'profit', header: 'Profit', align: 'right', render: (r) => <span className={r.profit < 0 ? 'text-danger-500' : ''}>{fmtMoney(r.profit)}</span> },
             ]} />
         </Card>
         <Card>

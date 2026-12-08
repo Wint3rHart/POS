@@ -5,7 +5,7 @@ import { ArrowDownLeft, ArrowUpRight, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { clean } from '@/lib/utils';
-import { daysAgo, fmtDate, fmtDateTime, fmtMoney, titleCase, today } from '@/lib/format';
+import { daysAgo, fmtDate, fmtDateTime, fmtMoney, entryLabel, titleCase, today } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useMutate } from '@/hooks/useMutate';
 import { Button, Card, CardHeader, DataTable, DateRange, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, StatCard, Textarea } from '@/components/ui';
@@ -89,7 +89,7 @@ export default function CashPage() {
             <DataTable loading={book.isLoading} rows={book.data?.items} rowKey="sourceId" empty={<EmptyState title="No cash movements in this period" />}
               columns={[
                 { key: 'txnTs', header: 'When', render: (r) => fmtDateTime(r.txnTs) },
-                { key: 'sourceType', header: 'Source', render: (r) => titleCase(r.sourceType) },
+                { key: 'sourceType', header: 'Source', render: (r) => entryLabel(r.sourceType) },
                 { key: 'docNo', header: 'Document', render: (r) => r.docNo || '—' },
                 { key: 'in', header: 'In', align: 'right', render: (r) => (r.direction === 'in' ? <span className="inline-flex items-center gap-1 font-semibold text-pine-700"><ArrowDownLeft className="h-3.5 w-3.5" />{fmtMoney(r.amount)}</span> : '') },
                 { key: 'out', header: 'Out', align: 'right', render: (r) => (r.direction === 'out' ? <span className="inline-flex items-center gap-1 font-semibold text-danger-500"><ArrowUpRight className="h-3.5 w-3.5" />{fmtMoney(r.amount)}</span> : '') },

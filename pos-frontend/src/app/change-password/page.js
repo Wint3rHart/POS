@@ -15,14 +15,14 @@ export default function ChangePasswordPage() {
 
   // Navigate in an effect, never during render.
   useEffect(() => { if (ready && !user) router.replace('/login'); }, [ready, user, router]);
-  if (ready && !user) return null;
+  if (ready && !user) return <div className="flex min-h-screen items-center justify-center text-sm text-ink-2">Redirecting to sign in…</div>;
 
   const onSubmit = async (v) => {
     try {
       await api.post('/auth/change-password', { currentPassword: v.currentPassword, newPassword: v.newPassword });
       toast.success('Password changed. Please sign in again.');
       await logout(); session.clear();
-      router.replace('/login');
+      window.location.replace('/login'); // hard navigation: guarantees a clean state after the password change
     } catch (e) { toast.error(e.full || e.message); }
   };
 

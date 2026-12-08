@@ -1,6 +1,6 @@
 'use client';
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -10,18 +10,20 @@ import { useDebounced } from '@/hooks/useDebounced';
 import { Badge, Button, Card, DataTable, EmptyState, ErrorState, PageHeader, Pagination, SearchInput, Select, StatusBadge } from '@/components/ui';
 import CustomerForm from '@/components/customers/CustomerForm';
 
-export default function CustomersPage() {
+function CustomersView() {
   const { can } = useAuth();
   const router = useRouter();
+  const due = useSearchParams().get('due');
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
+  const [overdue, setOverdue] = useState(due === 'overdue' ? 'true' : '');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
   const dq = useDebounced(q);
   const limit = 50;
   const list = useQuery({
-    queryKey: ['customers', { q: dq, type, page }],
-    queryFn: () => api.get('/customers', { q: dq, customerType: type, page, limit }),
+    queryKey: ['customers', { q: dq, type, overdue, page }],
+    queryFn: () => api.get('/customers', { q: dq, customerType: type, overdue: overdue || undefined, page, limit }),
     placeholderData: (p) => p,
   });
 
@@ -36,18 +38,27 @@ export default function CustomersPage() {
             <option value="">All types</option>
             {['individual', 'shopkeeper', 'retailer', 'wholesaler'].map((t) => <option key={t} value={t}>{t}</option>)}
           </Select>
+          <Select className="!w-auto" value={overdue} onChange={(e) => { setOverdue(e.target.value); setPage(1); }}>
+            <option value="">Any due date</option>
+            <option value="true">Past due date</option>
+          </Select>
         </div>
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : (
           <DataTable loading={list.isLoading} rows={list.data?.items} onRowClick={(r) => router.push(`/customers/${r.id}`)}
             empty={<EmptyState title="No customers found" hint="Add regular buyers here to sell on credit and track what they owe." />}
             columns={[
-              { key: 'name', header: 'Customer', render: (r) => <div><div className="font-semibold">{r.name}</div>{r.businessName && <div className="text-xs text-ink-3">{r.businessName}</div>}</div> },
+              { key: 'name', header: 'Customer', render: (r) => (
+                <div>
+                  <div className="flex items-center gap-2 font-semibold">{r.name}{r.overdueCount > 0 && <Badge tone="red">Past due</Badge>}</div>
+                  {r.businessName && <div className="text-xs text-ink-3">{r.businessName}</div>}
+                </div>
+              ) },
               { key: 'customerType', header: 'Type', render: (r) => <Badge>{r.customerType}</Badge> },
               { key: 'phone', header: 'Phone', render: (r) => r.phone || '—' },
               { key: 'creditLimit', header: 'Credit limit', align: 'right', render: (r) => (r.creditLimit === null ? 'No limit' : fmtMoney(r.creditLimit)) },
               { key: 'balance', header: 'Balance', align: 'right', render: (r) => {
                 const over = r.creditLimit !== null && r.balance > r.creditLimit;
-                return <span className={over ? 'font-bold text-danger-500' : r.balance > 0 ? 'font-semibold' : 'text-ink-2'}>{fmtMoney(r.balance)}</span>;
+                return <span className={over || r.overdueCount > 0 ? 'font-bold text-danger-500' : r.balance > 0 ? 'font-semibold' : 'text-ink-2'}>{fmtMoney(r.balance)}</span>;
               } },
               { key: 'isActive', header: 'Status', render: (r) => <StatusBadge value={r.isActive ? 'active' : 'inactive'} /> },
             ]} />
@@ -58,3 +69,5 @@ export default function CustomersPage() {
     </>
   );
 }
+
+export default function CustomersPage() { return <Suspense><CustomersView /></Suspense>; }

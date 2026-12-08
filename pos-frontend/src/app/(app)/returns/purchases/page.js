@@ -31,7 +31,7 @@ export default function PurchaseReturnsPage() {
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <DateRange {...range} onChange={(r) => { setRange(r); setPage(1); }} />
-          <div className="w-full sm:w-60"><PartyPicker kind="vendors" value={vendor} onChange={(v) => { setVendor(v); setPage(1); }} placeholder="Filter by vendor…" /></div>
+          <div className="w-full sm:w-72"><PartyPicker compact kind="vendors" value={vendor} onChange={(v) => { setVendor(v); setPage(1); }} placeholder="Filter by vendor…" /></div>
           <Select className="!w-auto" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">Active &amp; void</option><option value="active">Active</option><option value="void">Void</option></Select>
         </div>
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : (

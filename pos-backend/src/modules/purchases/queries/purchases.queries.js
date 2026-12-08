@@ -326,6 +326,47 @@ const insertAllocation = async ({ paymentId, purchaseId, amount }, client) => {
   return rows[0];
 };
 
+// Advance money: payments TO the vendor that are not (fully) tied to a bill yet, oldest first.
+const unallocatedVendorPayments = async (vendorId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT vp.id, (vp.amount - COALESCE(a.allocated, 0))::numeric(14,2) AS free
+       FROM vendor_payments vp
+       LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
+                    FROM vendor_payment_allocations x JOIN purchases pv ON pv.id = x.purchase_id AND pv.status = 'active'
+                   WHERE x.deleted_at IS NULL GROUP BY x.payment_id) a
+         ON a.payment_id = vp.id
+      WHERE vp.vendor_id = $1 AND vp.status = 'active' AND vp.deleted_at IS NULL AND vp.direction = 'out'
+        AND vp.amount - COALESCE(a.allocated, 0) > 0
+      ORDER BY vp.payment_date, vp.created_at, vp.payment_no`,
+    [vendorId]
+  );
+  return rows;
+};
+
+// Money the vendor already handed back to us: that part of the advance is gone.
+const vendorReceivedTotal = async (vendorId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) AS total
+       FROM vendor_payments
+      WHERE vendor_id = $1 AND direction = 'in' AND status = 'active' AND deleted_at IS NULL`,
+    [vendorId]
+  );
+  return Number(rows[0].total);
+};
+
+// Add to an existing payment+bill allocation, or insert a new one.
+const addVendorPaymentAllocation = async ({ paymentId, purchaseId, amount }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO vendor_payment_allocations (payment_id, purchase_id, amount)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (payment_id, purchase_id) WHERE deleted_at IS NULL
+     DO UPDATE SET amount = vendor_payment_allocations.amount + EXCLUDED.amount, updated_at = now()
+     RETURNING id`,
+    [paymentId, purchaseId, amount]
+  );
+  return rows[0];
+};
+
 // For payment validation: how much is still owed on each purchase (and confirm vendor).
 const getPurchaseForPayment = async (purchaseId, vendorId, client) => {
   const { rows } = await exec(client).query(
@@ -337,7 +378,7 @@ const getPurchaseForPayment = async (purchaseId, vendorId, client) => {
 
 const listVendorPayments = async (vendorId) => {
   const { rows } = await query(
-    `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.status, vp.created_at,
+    `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.notes, vp.status, vp.created_at,
             vp.direction, COALESCE(a.allocated, 0) AS allocated
        FROM vendor_payments vp
        LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
@@ -356,7 +397,7 @@ const voidVendorPayment = async (vendorId, paymentId, userId, reason, client) =>
     `UPDATE vendor_payments
         SET status='void', voided_at=now(), voided_by=$3, void_reason=$4, updated_at=now()
       WHERE id=$2 AND vendor_id=$1 AND status='active' AND deleted_at IS NULL
-      RETURNING id, payment_no`,
+      RETURNING id, payment_no, direction`,
     [vendorId, paymentId, userId, reason]
   );
   return rows[0] || null;
@@ -371,4 +412,5 @@ module.exports = {
   findProductUnit, insertPurchaseItem, insertStockBatch, insertPurchaseMovement,
   getPurchaseItems, getPurchasePayments,
   insertVendorPayment, insertAllocation, getPurchaseForPayment, listVendorPayments,
+  unallocatedVendorPayments, vendorReceivedTotal, addVendorPaymentAllocation,
 };

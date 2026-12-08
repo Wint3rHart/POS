@@ -159,7 +159,10 @@ describe(
       const notOwed = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 10, method: 'cash', direction: 'in' } });
       assert.equal(notOwed.status, 409, JSON.stringify(notOwed.body));
 
-      const adv = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 500, method: 'cash' } });
+      // An advance (money not tied to any bill) must say what it is for.
+      const noNote = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 500, method: 'cash' } });
+      assert.equal(noNote.status, 400, JSON.stringify(noNote.body));
+      const adv = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 500, method: 'cash', notes: 'advance for next order' } });
       assert.equal(adv.status, 201);
       assert.equal(adv.body.data.direction, 'out');
       assert.equal(await bal(`/vendors/${vid}`), -500);
@@ -187,6 +190,30 @@ describe(
       const rest = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 300, method: 'bank', direction: 'in' } });
       assert.equal(rest.status, 201);
       assert.equal(await bal(`/vendors/${vid}`), 0);
+    });
+
+    it('vendor: advance is shown, and spending it on a bill does not change the total owed', async () => {
+      const v = await req('POST', '/vendors', { token: state.t, body: { name: 'Gift Card Vendor' } });
+      const vid = v.body.data.id;
+      const get = async () => (await req('GET', `/vendors/${vid}`, { token: state.t })).body.data;
+
+      // A bill of 300 (6 kg x 50).
+      const pur = await req('POST', '/purchases', { token: state.t, body: { vendorId: vid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 6, unitCost: 50 }] } });
+      assert.equal(pur.status, 201, JSON.stringify(pur.body));
+      let d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [300, 0, 300]);
+
+      // 500 paid as an advance: the total owed drops NOW (300 owed - 500 paid = vendor owes us 200).
+      const adv = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 500, method: 'cash', notes: 'advance for next order' } });
+      assert.equal(adv.status, 201, JSON.stringify(adv.body));
+      d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [-200, 500, 300]);
+
+      // Spending the advance on the bill: the bill is paid and the advance shrinks, but the balance is untouched.
+      const clear = await req('POST', `/vendors/${vid}/clear-bills`, { token: state.t, body: { purchaseIds: [pur.body.data.id] } });
+      assert.equal(clear.status, 200, JSON.stringify(clear.body));
+      d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [-200, 200, 0]);
     });
 
     it('database refuses allocations on a reverse-direction payment', async () => {

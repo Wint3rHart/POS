@@ -55,6 +55,11 @@ export const Badge = ({ tone = 'gray', children }) => (
 const statusTone = { paid: 'green', active: 'green', partial: 'amber', unpaid: 'red', void: 'red', voided: 'red', reopened: 'amber' };
 export const StatusBadge = ({ value }) => <Badge tone={statusTone[value] || 'gray'}>{String(value || '').replace(/_/g, ' ')}</Badge>;
 
+// A payment record is either still counted in the books, or was cancelled (voided) and no longer counts.
+export const PaymentRecordBadge = ({ value }) => (value === 'void' || value === 'voided'
+  ? <Badge tone="red">Cancelled</Badge>
+  : <Badge tone="green">Counted</Badge>);
+
 export function PageHeader({ title, subtitle, actions }) {
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">

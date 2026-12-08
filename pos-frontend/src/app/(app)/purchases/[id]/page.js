@@ -45,7 +45,7 @@ export default function PurchaseDetailPage({ params }) {
       <div className="grid gap-3 sm:grid-cols-4">
         <StatCard label="Total" value={fmtMoney(p.total)} sub={`Subtotal ${fmtMoney(p.subtotal)}`} />
         <StatCard label="Paid" value={fmtMoney(p.paidAmount)} tone="green" />
-        <StatCard label="Outstanding" value={fmtMoney(p.outstanding)} tone={p.outstanding > 0 ? 'red' : undefined} />
+        <StatCard label="Outstanding" value={fmtMoney(isVoid ? 0 : p.outstanding)} tone={!isVoid && p.outstanding > 0 ? 'red' : undefined} />
         <StatCard label="Discount / other charges" value={`${fmtMoney(p.discount)} / ${fmtMoney(p.otherCharges)}`} />
       </div>
       {p.notes && <p className="mt-3 rounded-md bg-brass-50 px-3 py-2 text-sm">{p.notes}</p>}
@@ -91,7 +91,7 @@ export default function PurchaseDetailPage({ params }) {
       </div>
 
       <ReasonDialog open={voiding} onClose={() => setVoiding(false)} title={`Void ${p.purchaseNo}?`} confirmLabel="Void purchase" loading={voidIt.isPending}
-        description="The stock this bill added is removed again. This cannot be undone." onConfirm={(r) => voidIt.mutate(r)} />
+        description="The stock this bill added is removed again. If some of it is already sold you cannot void; return the remaining goods instead. Payments made stay on the vendor account as an advance. This cannot be undone." onConfirm={(r) => voidIt.mutate(r)} />
       <Modal open={editing} onClose={() => setEditing(false)} title="Edit note" size="sm"
         footer={<><Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button><Button loading={saveNotes.isPending} onClick={() => saveNotes.mutate()}>Save</Button></>}>
         <p className="mb-2 text-xs text-ink-3">Amounts and items are fixed once saved. To correct them, void this purchase and enter it again.</p>

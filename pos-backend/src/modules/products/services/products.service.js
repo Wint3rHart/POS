@@ -25,6 +25,8 @@ const toProduct = (r) => ({
   reorderLevel: r.reorder_level,
   isActive: r.is_active,
   categoryName: r.category_name || null,
+  categoryGroupId: r.category_group_id || null,
+  categoryGroupName: r.category_group_name || null,
   stockBase: r.stock_base !== undefined ? r.stock_base : null,
   stockValue: r.stock_value !== undefined ? r.stock_value : null,
   createdAt: r.created_at,
@@ -51,6 +53,8 @@ const toBatch = (r) => ({
   receivedDate: r.received_date,
   unitCostBase: Number(r.unit_cost_base),
   qtyRemaining: Number(r.qty_remaining),
+  boughtBase: Number(r.bought_base || 0),
+  boughtPacks: Number(r.bought_packs || 0),
   daysLeft: r.days_left,
   // Physical state: sealed packs, loose quantity, or 'legacy' = recorded before sealed tracking existed.
   packTracking: r.pack_tracking,
@@ -104,19 +108,54 @@ const resolveSealed = (u) => {
   return sealed;
 };
 
-// ── Categories ───────────────────────────────────────────────────────────
-const listCategories = async () =>
-  (await q.listCategories()).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at }));
+// ── Category groups ──────────────────────────────────────────────────────
+const toGroup = (r) => ({ id: r.id, name: r.name, categoryCount: r.category_count, createdAt: r.created_at });
 
-const createCategory = async ({ name }) => {
-  const r = await withWriteTx((c) => q.createCategory({ name }, c));
+const listGroups = async () => (await q.listGroups()).map(toGroup);
+
+const createGroup = async ({ name }) => {
+  const r = await withWriteTx((c) => q.createGroup({ name }, c));
+  return { id: r.id, name: r.name, categoryCount: 0 };
+};
+
+const updateGroup = async (id, { name }) => {
+  const r = await withWriteTx((c) => q.updateGroup(id, { name }, c));
+  if (!r) throw ApiError.notFound('Group not found');
   return { id: r.id, name: r.name };
 };
 
-const updateCategory = async (id, { name }) => {
-  const r = await withWriteTx((c) => q.updateCategory(id, { name }, c));
+const deleteGroup = async (id) => {
+  const r = await withWriteTx((c) => q.softDeleteGroup(id, c));
+  if (!r) throw ApiError.notFound('Group not found');
+  return r;
+};
+
+// ── Categories ───────────────────────────────────────────────────────────
+const toCategory = (r) => ({
+  id: r.id,
+  name: r.name,
+  groupId: r.group_id || null,
+  groupName: r.group_name || null,
+  createdAt: r.created_at,
+});
+
+const listCategories = async () => (await q.listCategories()).map(toCategory);
+
+const createCategory = async ({ name, groupId }) => {
+  const r = await withWriteTx(async (c) => {
+    if (groupId && !(await q.findGroup(groupId, c))) throw ApiError.notFound('Group not found');
+    return q.createCategory({ name, groupId }, c);
+  });
+  return { id: r.id, name: r.name, groupId: r.group_id || null };
+};
+
+const updateCategory = async (id, patch) => {
+  const r = await withWriteTx(async (c) => {
+    if (patch.groupId && !(await q.findGroup(patch.groupId, c))) throw ApiError.notFound('Group not found');
+    return q.updateCategory(id, patch, c);
+  });
   if (!r) throw ApiError.notFound('Category not found');
-  return { id: r.id, name: r.name };
+  return { id: r.id, name: r.name, groupId: r.group_id || null };
 };
 
 const deleteCategory = async (id) => {
@@ -125,9 +164,9 @@ const deleteCategory = async (id) => {
 };
 
 // ── Products ─────────────────────────────────────────────────────────────
-const listProducts = async ({ q: term, categoryId, isActive, page = 1, limit = 20 }) => {
+const listProducts = async ({ q: term, categoryId, groupId, isActive, page = 1, limit = 20 }) => {
   const offset = (page - 1) * limit;
-  const { rows, total } = await q.listProducts({ q: term, categoryId, isActive, limit, offset });
+  const { rows, total } = await q.listProducts({ q: term, categoryId, groupId, isActive, limit, offset });
   return { items: rows.map(toProduct), total, page, limit };
 };
 
@@ -445,6 +484,7 @@ const expiringStock = async () =>
   }));
 
 module.exports = {
+  listGroups, createGroup, updateGroup, deleteGroup,
   listCategories, createCategory, updateCategory, deleteCategory,
   listProducts, getProduct, createProduct, updateProduct, deleteProduct,
   getUnits, addUnit, updateUnit, deleteUnit,

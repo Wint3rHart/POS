@@ -11,27 +11,90 @@ const exec = (client) => client || db;
 const PRODUCT_COLS = `id, sku, name, name_local, category_id, base_unit, track_expiry,
                       reorder_level, is_active, created_at, updated_at`;
 
-// ── Categories ───────────────────────────────────────────────────────────
-const listCategories = async () => {
+// ── Category groups (e.g. "Oils" bundles Meezan Oil + Dalda Oil) ─────────
+const listGroups = async () => {
   const { rows } = await query(
-    `SELECT id, name, created_at FROM categories WHERE deleted_at IS NULL ORDER BY name`
+    `SELECT g.id, g.name, g.created_at,
+            (SELECT COUNT(*)::int FROM categories c WHERE c.group_id = g.id AND c.deleted_at IS NULL) AS category_count
+       FROM category_groups g
+      WHERE g.deleted_at IS NULL
+      ORDER BY g.name`
   );
   return rows;
 };
 
-const createCategory = async ({ name }, client) => {
+const findGroup = async (id, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO categories (name) VALUES ($1) RETURNING id, name, created_at`,
+    `SELECT id, name FROM category_groups WHERE id = $1 AND deleted_at IS NULL`,
+    [id]
+  );
+  return rows[0] || null;
+};
+
+const createGroup = async ({ name }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO category_groups (name) VALUES ($1) RETURNING id, name, created_at`,
     [name]
   );
   return rows[0];
 };
 
-const updateCategory = async (id, { name }, client) => {
+const updateGroup = async (id, { name }, client) => {
   const { rows } = await exec(client).query(
-    `UPDATE categories SET name = $2, updated_at = now()
+    `UPDATE category_groups SET name = $2, updated_at = now()
       WHERE id = $1 AND deleted_at IS NULL RETURNING id, name`,
     [id, name]
+  );
+  return rows[0] || null;
+};
+
+// Deleting a group never deletes categories or products: its categories just become ungrouped.
+const softDeleteGroup = async (id, client) => {
+  const c = exec(client);
+  const { rowCount } = await c.query(
+    `UPDATE category_groups SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`,
+    [id]
+  );
+  if (rowCount === 0) return null;
+  const { rowCount: freed } = await c.query(
+    `UPDATE categories SET group_id = NULL, updated_at = now() WHERE group_id = $1`,
+    [id]
+  );
+  return { ungroupedCategories: freed };
+};
+
+// ── Categories ───────────────────────────────────────────────────────────
+const listCategories = async () => {
+  const { rows } = await query(
+    `SELECT c.id, c.name, g.id AS group_id, g.name AS group_name, c.created_at
+       FROM categories c
+       LEFT JOIN category_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL
+      ORDER BY c.name`
+  );
+  return rows;
+};
+
+const createCategory = async ({ name, groupId }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO categories (name, group_id) VALUES ($1, $2) RETURNING id, name, group_id, created_at`,
+    [name, groupId || null]
+  );
+  return rows[0];
+};
+
+// Patch: send `name`, `groupId` (a group id, or null to take it out of its group), or both.
+const updateCategory = async (id, patch, client) => {
+  const sets = [];
+  const vals = [id];
+  if (patch.name !== undefined) { vals.push(patch.name); sets.push(`name = $${vals.length}`); }
+  if (patch.groupId !== undefined) { vals.push(patch.groupId); sets.push(`group_id = $${vals.length}`); }
+  if (!sets.length) return null;
+  sets.push('updated_at = now()');
+  const { rows } = await exec(client).query(
+    `UPDATE categories SET ${sets.join(', ')}
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id, name, group_id`,
+    vals
   );
   return rows[0] || null;
 };
@@ -45,7 +108,7 @@ const softDeleteCategory = async (id, client) => {
 };
 
 // ── Products: list / search ──────────────────────────────────────────────
-const listProducts = async ({ q, categoryId, isActive, limit, offset }) => {
+const listProducts = async ({ q, categoryId, groupId, isActive, limit, offset }) => {
   const where = [`p.deleted_at IS NULL`];
   const params = [];
   if (q) {
@@ -60,6 +123,11 @@ const listProducts = async ({ q, categoryId, isActive, limit, offset }) => {
     params.push(categoryId);
     where.push(`p.category_id = $${params.length}`);
   }
+  if (groupId) {
+    // every product whose category sits inside this group
+    params.push(groupId);
+    where.push(`p.category_id IN (SELECT id FROM categories WHERE group_id = $${params.length} AND deleted_at IS NULL)`);
+  }
   if (isActive !== undefined) {
     params.push(isActive);
     where.push(`p.is_active = $${params.length}`);
@@ -69,9 +137,11 @@ const listProducts = async ({ q, categoryId, isActive, limit, offset }) => {
   const { rows } = await query(
     `SELECT p.id, p.sku, p.name, p.name_local, p.base_unit, p.track_expiry,
             p.reorder_level, p.is_active, p.category_id, c.name AS category_name,
+            g.id AS category_group_id, g.name AS category_group_name,
             COALESCE(ps.stock_base, 0) AS stock_base, COALESCE(ps.stock_value, 0) AS stock_value
        FROM products p
        LEFT JOIN categories c ON c.id = p.category_id AND c.deleted_at IS NULL
+       LEFT JOIN category_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
        LEFT JOIN v_product_stock ps ON ps.product_id = p.id
       WHERE ${whereSql}
       ORDER BY p.name
@@ -121,7 +191,12 @@ const getProductBatches = async (productId) => {
     `SELECT b.id, b.product_id, b.expiry_date, b.received_date, b.unit_cost_base,
             b.qty_remaining, b.pack_tracking, b.pack_size_base, b.sealed_qty,
             CASE WHEN b.expiry_date IS NULL THEN NULL
-                 ELSE b.expiry_date - fn_shop_date(now()) END AS days_left
+                 ELSE b.expiry_date - fn_shop_date(now()) END AS days_left,
+            -- What CAME IN with this delivery. Selling or opening a pack never changes these two numbers.
+            (SELECT COALESCE(SUM(m.qty_base), 0) FROM stock_movements m
+              WHERE m.batch_id = b.id AND m.movement_type IN ('purchase','opening') AND m.reversal_of IS NULL AND m.qty_base > 0) AS bought_base,
+            (SELECT COALESCE(SUM(m.sealed_delta), 0) FROM stock_movements m
+              WHERE m.batch_id = b.id AND m.movement_type IN ('purchase','opening') AND m.reversal_of IS NULL AND m.sealed_delta > 0) AS bought_packs
        FROM stock_batches b
       WHERE b.product_id = $1 AND b.deleted_at IS NULL
       ORDER BY b.expiry_date NULLS LAST, b.received_date`,
@@ -360,6 +435,7 @@ const listMovements = async ({ productId, batchId, type, corrections, limit, off
 module.exports = {
   listMovements,
   listCategories, createCategory, updateCategory, softDeleteCategory,
+  listGroups, findGroup, createGroup, updateGroup, softDeleteGroup,
   listProducts, findProductById, getProductUnits, getProductStockSummary, getProductBatches,
   createProduct, updateProduct, softDeleteProduct,
   createUnit, findUnit, updateUnit, softDeleteUnit, clearOtherDefaults,

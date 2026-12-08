@@ -135,6 +135,23 @@ When a bag will be opened for you, the line says `A bag/carton will be opened fo
 - **Deliveries in stock** table: each delivery's **Unopened**, **Loose (opened)**, **Total**, cost and expiry date.
 - **Reports → Stock check** must always be empty. If a row appears, ask whoever looks after your software.
 
+## 9. Pay a vendor, and what an "advance" is
+
+An **advance** is money you give a vendor *before* a bill exists, or *more* than a bill needs. The vendor is holding it for you.
+
+On a vendor's page you will see three numbers:
+
+- **Unpaid bills:** what is still due on open bills.
+- **Advance held:** money you already paid that is not tied to any bill.
+- **You owe vendor:** the real total. It is unpaid bills minus advance.
+
+Example: bills of 10,000 and an advance of 3,000 means you owe **7,000**.
+
+- **Pay vendor → Pay specific bills:** the money goes to those bills.
+- **Pay vendor → Advance (no bill):** the money is kept as an advance. Add a note saying what it is for. The total you owe drops right away.
+- **Unpaid bills tab → Pay selected bills from advance:** uses the advance to mark bills paid. Your total owed does **not** drop again, because it already dropped when you paid the advance. Only the bill's status changes.
+- **Receive from vendor:** the vendor gives an unused advance back to you.
+
 ## Corrections
 
 - **Damaged carton (12 bottles):** Product → **Correct stock** → pick the delivery → **Add or remove (piece)** `-12`, **Add or remove unopened bags/cartons** `-1`, **Why are you correcting it?** `damaged`. (A minus sign removes.)

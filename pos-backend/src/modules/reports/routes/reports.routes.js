@@ -11,6 +11,8 @@ const v = require('../validators/reports.validator');
 router.get('/dashboard', authenticate, requirePermission('report.view'), controller.dashboard);
 router.get('/daily-sales', authenticate, requirePermission('report.view'), validate(v.dateRangeSchema), controller.dailySales);
 router.get('/profit', authenticate, requirePermission('report.view'), validate(v.profitSchema), controller.profit);
+router.get('/profit-loss', authenticate, requirePermission('report.view'), validate(v.dateRangeSchema), controller.profitLoss);
+router.get('/stock-by-category', authenticate, requirePermission('report.view'), controller.stockByCategory);
 router.get('/best-products', authenticate, requirePermission('report.view'), validate(v.bestProductsSchema), controller.bestProducts);
 router.get('/stock', authenticate, requirePermission('report.view'), controller.productStock);
 router.get('/low-stock', authenticate, requirePermission('report.view'), controller.lowStock);

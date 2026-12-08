@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { clean, round4 } from '@/lib/utils';
-import { fmtDate, fmtQty, today } from '@/lib/format';
+import { fmtDate, fmtMoney, fmtQty, today } from '@/lib/format';
 import { useMutate } from '@/hooks/useMutate';
 import { Button, Field, Input, Modal, Select } from '@/components/ui';
 
@@ -91,6 +91,7 @@ export function OpenPackDialog({ open, onClose, product, batches }) {
   useEffect(() => { if (open) { setBatchId(sealedBatches[0]?.id || ''); setPacks(1); } }, [open, sealedBatches]);
   const b = sealedBatches.find((x) => x.id === batchId);
   const unitLabel = product.units?.find((u) => u.isSealedPack && u.factorToBase === b?.packSizeBase)?.label || 'pack';
+  const singleLabel = product.units?.find((u) => !u.isSealedPack && Number(u.factorToBase) === 1)?.label || product.baseUnit;
   const valid = b && Number.isInteger(Number(packs)) && Number(packs) >= 1 && Number(packs) <= b.sealedQty;
   const save = useMutate(() => api.post(`/products/${product.id}/stock/open-pack`, { batchId, packs: Number(packs) }),
     { success: (r) => `Opened ${r.packsOpened}: ${fmtQty(r.looseAdded)} ${product.baseUnit} is now loose (opened)`, invalidate: ['product', 'products'], onSuccess: onClose });
@@ -106,7 +107,7 @@ export function OpenPackDialog({ open, onClose, product, batches }) {
             </Select></Field>
           )}
           <Field label={`How many ${unitLabel} to open?`} hint={`You have ${b?.sealedQty ?? 0} unopened. Type how many you are opening now.`}><Input type="number" min="1" max={b?.sealedQty} step="1" value={packs} onChange={(e) => setPacks(e.target.value)} /></Field>
-          {valid && <p className="rounded bg-paper px-3 py-2 text-xs text-ink-2">Unopened {unitLabel} will go from {b.sealedQty} to <b>{b.sealedQty - Number(packs)}</b>. Loose {product.baseUnit} goes up by <b>{fmtQty(Number(packs) * b.packSizeBase)}</b>. Total stock stays the same.</p>}
+          {valid && <p className="rounded bg-paper px-3 py-2 text-xs text-ink-2">Unopened {unitLabel} will go from {b.sealedQty} to <b>{b.sealedQty - Number(packs)}</b>. Loose {product.baseUnit} goes up by <b>{fmtQty(Number(packs) * b.packSizeBase)}</b>. Total stock stays the same. After opening, sell them with the “{singleLabel}” row at the counter.</p>}
           <p className="text-xs text-ink-3">You do not have to do this before selling loose. The counter opens a bag/carton by itself when the loose stock runs out.</p>
         </div>
       )}
@@ -114,25 +115,76 @@ export function OpenPackDialog({ open, onClose, product, batches }) {
   );
 }
 
+// What the shopkeeper is correcting. "removeOnly" kinds take a plain positive number (how much was lost).
+const KINDS = {
+  adjustment: { label: 'Counting mistake / stock found / other', removeOnly: false },
+  damage: { label: 'Damaged, spilled or lost', removeOnly: true },
+  expired: { label: 'Expired, thrown away', removeOnly: true },
+};
+
 export function AdjustStockDialog({ open, onClose, product, batches }) {
   const { register, handleSubmit, reset, watch, formState: { errors } } = useForm();
-  useEffect(() => { if (open) reset({ batchId: batches?.[0]?.id || '', delta: '', sealedDelta: '', reason: '' }); }, [open, batches, reset]);
+  useEffect(() => { if (open) reset({ batchId: batches?.[0]?.id || '', kind: 'adjustment', delta: '', sealedDelta: '', reason: '' }); }, [open, batches, reset]);
   const b = batches?.find((x) => x.id === watch('batchId'));
-  const tracked = b && b.packTracking === 'tracked' && b.packSizeBase;
+  const kind = KINDS[watch('kind')] ? watch('kind') : 'adjustment';
+  const removeOnly = KINDS[kind].removeOnly;
+  const tracked = !!(b && b.packTracking === 'tracked' && b.packSizeBase);
+
+  // Signed change that will really be sent: remove-only kinds always subtract what was typed.
+  const signedOf = (raw) => { const n = Number(raw) || 0; return removeOnly ? -Math.abs(n) : n; };
+  const delta = signedOf(watch('delta'));
+  const sealedDelta = tracked ? signedOf(watch('sealedDelta')) : 0;
+
+  // Live preview + the same rules the server enforces, so a bad entry is stopped before it is sent.
+  const preview = useMemo(() => {
+    if (!b) return null;
+    const afterQty = round4(b.qtyRemaining + delta);
+    const afterSealed = b.sealedQty + sealedDelta;
+    const problems = [];
+    const decimals = String(watch('delta') ?? '').split('.')[1]?.length || 0;
+    if (decimals > 3) problems.push('Use at most 3 decimal places');
+    if (sealedDelta && !Number.isInteger(sealedDelta)) problems.push('Unopened bags/cartons must be a whole number');
+    if (delta < 0 && afterQty < 0) problems.push(`This delivery only has ${fmtQty(b.qtyRemaining)} ${product.baseUnit}. You cannot remove ${fmtQty(Math.abs(delta))}.`);
+    if (afterSealed < 0) problems.push(`This delivery only has ${b.sealedQty} unopened. You cannot remove ${Math.abs(sealedDelta)}.`);
+    if (tracked && afterSealed >= 0 && afterQty >= 0 && afterQty < afterSealed * b.packSizeBase) {
+      problems.push(`Unopened bags/cartons would hold ${fmtQty(afterSealed * b.packSizeBase)} ${product.baseUnit} but only ${fmtQty(afterQty)} would be left. Open a bag/carton first, or also remove it from the unopened count.`);
+    }
+    return { afterQty, afterSealed, cost: Math.round(delta * b.unitCostBase * 100) / 100, problems, changed: delta !== 0 || sealedDelta !== 0 };
+  }, [b, delta, sealedDelta, tracked, product.baseUnit]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const save = useMutate((v) => api.post(`/products/${product.id}/stock/adjust`, clean({
-    batchId: v.batchId, delta: Number(v.delta) || 0, sealedDelta: tracked ? Number(v.sealedDelta) || 0 : undefined, reason: v.reason.trim(),
-  })), { success: 'Stock corrected', invalidate: ['product', 'products', 'reports'], onSuccess: onClose });
+    batchId: v.batchId, kind, delta: delta || 0, sealedDelta: tracked ? sealedDelta || 0 : undefined, reason: v.reason.trim(),
+  })), {
+    success: (r) => `Correction saved: ${fmtQty(r.qtyBefore)} → ${fmtQty(r.qtyAfter)} ${product.baseUnit}. It is recorded in “Stock history” on this page.`,
+    invalidate: ['product', 'products', 'reports'], onSuccess: onClose,
+  });
   const desc = (x) => `${fmtQty(x.qtyRemaining)} ${product.baseUnit}${x.packTracking === 'tracked' && x.packSizeBase ? ` (${x.sealedQty} unopened + ${fmtQty(x.looseQty)} loose)` : ''} · received ${fmtDate(x.receivedDate)}${x.expiryDate ? ` · exp ${fmtDate(x.expiryDate)}` : ''}`;
+  const blocked = !preview || !preview.changed || preview.problems.length > 0;
+
   return (
     <Modal open={open} onClose={onClose} title="Correct stock (damage, loss or counting mistake)" size="sm"
-      footer={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button loading={save.isPending} onClick={handleSubmit((v) => save.mutate(v))}>Save correction</Button></>}>
+      footer={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button loading={save.isPending} disabled={blocked} onClick={handleSubmit((v) => save.mutate(v))}>Save correction</Button></>}>
       <div className="space-y-3">
+        <p className="rounded bg-paper px-3 py-2 text-xs text-ink-2">Every correction is kept for good in <b>Stock history</b> with your reason, the date and your name. It cannot be edited later; if you make a mistake, save another correction the other way.</p>
         <Field label="Which delivery?" hint="Pick the delivery the stock belongs to. If you are not sure, keep the first one."><Select {...register('batchId', { required: true })}>{batches?.map((x) => <option key={x.id} value={x.id}>{desc(x)}</option>)}</Select></Field>
-        <Field label={`Add or remove (${product.baseUnit})`} hint="Type 5 to ADD 5. Type -5 (with a minus) to REMOVE 5. To remove more than the loose amount, open a bag/carton first." error={errors.delta && 'Enter a number'}>
-          <Input type="number" step="any" error={errors.delta} {...register('delta', { validate: (v) => v === '' || Number.isFinite(Number(v)) })} />
+        <Field label="What happened?"><Select {...register('kind')}>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</Select></Field>
+        <Field label={removeOnly ? `How much to remove (${product.baseUnit})` : `Add or remove (${product.baseUnit})`}
+          hint={removeOnly ? 'Type the amount that is gone, as a plain number (e.g. 5). To remove more than the loose amount, open a bag/carton first.' : 'Type 5 to ADD 5. Type -5 (with a minus) to REMOVE 5. To remove more than the loose amount, open a bag/carton first.'}
+          error={errors.delta && 'Enter a number'}>
+          <Input type="number" step="any" min={removeOnly ? 0 : undefined} error={errors.delta} {...register('delta', { validate: (v) => v === '' || Number.isFinite(Number(v)) })} />
         </Field>
-        {tracked && <Field label="Add or remove unopened bags/cartons (optional)" hint={`Only if whole bags/cartons are affected. Example: one damaged carton = type -${fmtQty(b.packSizeBase)} above and -1 here.`}><Input type="number" step="1" {...register('sealedDelta')} /></Field>}
-        <Field label="Why are you correcting it?" hint="For example: spilled, damaged, counted wrong" error={errors.reason && 'Required'}><Input maxLength={200} error={errors.reason} {...register('reason', { required: true, validate: (v) => !!v.trim() })} /></Field>
+        {tracked && <Field label={removeOnly ? 'Unopened bags/cartons to remove (optional)' : 'Add or remove unopened bags/cartons (optional)'} hint={`Only if whole bags/cartons are affected. Example: one damaged carton = ${fmtQty(b.packSizeBase)} above and 1 here.`}><Input type="number" step="1" min={removeOnly ? 0 : undefined} {...register('sealedDelta')} /></Field>}
+        <Field label="Why are you correcting it?" hint="Saved with the correction so you can see it later. For example: spilled, damaged, counted wrong" error={errors.reason && 'Write a short reason (at least 3 letters)'}><Input maxLength={200} error={errors.reason} {...register('reason', { required: true, validate: (v) => v.trim().length >= 3 })} /></Field>
+        {preview?.changed && (
+          <div className={`rounded border px-3 py-2 text-xs ${preview.problems.length ? 'border-danger-500 bg-danger-50' : 'border-line bg-paper'}`}>
+            {preview.problems.length > 0
+              ? <ul className="space-y-0.5 text-danger-600">{preview.problems.map((x) => <li key={x}>• {x}</li>)}</ul>
+              : <>
+                  <p>This delivery: <b>{fmtQty(b.qtyRemaining)} → {fmtQty(preview.afterQty)} {product.baseUnit}</b>{tracked && sealedDelta !== 0 && <> · unopened <b>{b.sealedQty} → {preview.afterSealed}</b></>}</p>
+                  {preview.cost !== 0 && <p className="mt-0.5 text-ink-2">Worth at cost: <b>{preview.cost < 0 ? '−' : '+'}{fmtMoney(Math.abs(preview.cost))}</b></p>}
+                </>}
+          </div>
+        )}
       </div>
     </Modal>
   );

@@ -21,40 +21,65 @@ const dailySales = async ({ from, to }) => {
   }));
 };
 
-const profit = async ({ from, to, groupBy }) => {
-  const rows = groupBy === 'day' ? await q.profitByDay({ from, to }) : await q.profitByProduct({ from, to });
+const pct = (profit, revenue) => (Number(revenue) > 0 ? Math.round((Number(profit) / Number(revenue)) * 10000) / 100 : 0);
+// Every profit row carries the same money columns so each report reads the same way:
+//   grossSales - billDiscount - returns = revenue (net sales);  revenue - cost = profit
+const money = (r) => ({
+  grossSales: num(r.gross),
+  billDiscount: num(r.discount),
+  returns: num(r.returns),
+  revenue: num(r.revenue),
+  cost: num(r.cost),
+  profit: num(r.profit),
+  marginPct: pct(r.profit, r.revenue),
+});
+
+const profit = async ({ from, to, groupBy, categoryId }) => {
   if (groupBy === 'day') {
-    return rows.map((r) => ({
-      saleDay: r.sale_day,
-      invoices: r.invoices,
-      revenue: num(r.revenue),
-      cost: num(r.cost),
-      profit: num(r.profit),
-      marginPct: r.revenue > 0 ? Math.round((Number(r.profit) / Number(r.revenue)) * 10000) / 100 : 0,
+    return (await q.profitByDay({ from, to })).map((r) => ({ saleDay: r.sale_day, invoices: r.invoices, ...money(r) }));
+  }
+  if (groupBy === 'category') {
+    return (await q.profitByCategory({ from, to })).map((r) => ({
+      categoryId: r.category_id, categoryName: r.category_name, products: r.products, ...money(r),
     }));
   }
-  return rows.map((r) => ({
-    productId: r.product_id,
-    productName: r.product_name,
-    baseUnit: r.base_unit,
-    qtyBase: num(r.qty_base),
-    revenue: num(r.revenue),
-    cost: num(r.cost),
-    profit: num(r.profit),
-    marginPct: r.revenue > 0 ? Math.round((Number(r.profit) / Number(r.revenue)) * 10000) / 100 : 0,
+  return (await q.profitByProduct({ from, to, categoryId })).map((r) => ({
+    productId: r.product_id, productName: r.product_name, baseUnit: r.base_unit,
+    categoryId: r.category_id, categoryName: r.category_name, qtyBase: num(r.qty_base), ...money(r),
   }));
 };
+
+// Profit & loss statement, in the order a shopkeeper reads it.
+const r2 = (n) => Math.round(n * 100) / 100;
+const profitLoss = async ({ from, to }) => {
+  const [t, exp, loss] = await Promise.all([q.profitLossTotals({ from, to }), q.expensesByCategory({ from, to }), q.stockLosses({ from, to })]);
+  const grossSales = num(t.gross);
+  const billDiscount = num(t.discount);
+  const returns = num(t.returns);
+  const netSales = r2(grossSales - billDiscount - returns);
+  const costOfGoods = num(t.cost);
+  const grossProfit = r2(netSales - costOfGoods);
+  const expenses = exp.map((e) => ({ name: e.name, amount: num(e.amount) }));
+  const totalExpenses = r2(expenses.reduce((a, e) => a + e.amount, 0));
+  const stockWrittenOff = num(loss.written_off);
+  const stockCorrections = num(loss.corrections);
+  const netProfit = r2(grossProfit - totalExpenses - stockWrittenOff + stockCorrections);
+  return {
+    from: from || null, to: to || null,
+    grossSales, billDiscount, returns, netSales, costOfGoods, grossProfit, grossMarginPct: pct(grossProfit, netSales),
+    expenses, totalExpenses, stockWrittenOff, stockCorrections,
+    netProfit, netMarginPct: pct(netProfit, netSales),
+  };
+};
+
+const stockByCategory = async () =>
+  (await q.stockByCategory()).map((r) => ({ categoryName: r.category_name, products: r.products, stockValue: num(r.stock_value) }));
 
 const bestProducts = async ({ from, to, sortBy, limit }) => {
   const rows = await q.bestProducts({ from, to, sortBy, limit });
   return rows.map((r) => ({
-    productId: r.product_id,
-    productName: r.product_name,
-    baseUnit: r.base_unit,
-    qtyBase: num(r.qty_base),
-    revenue: num(r.revenue),
-    cost: num(r.cost),
-    profit: num(r.profit),
+    productId: r.product_id, productName: r.product_name, baseUnit: r.base_unit,
+    categoryName: r.category_name, qtyBase: num(r.qty_base), ...money(r),
   }));
 };
 
@@ -194,7 +219,7 @@ const dashboard = async () => {
 };
 
 module.exports = {
-  dailySales, profit, bestProducts,
+  dailySales, profit, profitLoss, stockByCategory, bestProducts,
   productStock, lowStock, expiringStock,
   customerAging, openSales, openPurchases, customerOverLimit,
   stockReconciliation, negativeStock, dashboard,

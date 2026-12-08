@@ -82,10 +82,21 @@ const listVendors = async ({ q: term, isActive, page = 1, limit = 50 }) => {
   return { items: rows.map(toVendor), total, page, limit };
 };
 
+// The vendor card shows three numbers that explain each other:
+//   unpaidBills  = what is still due on open bills,
+//   advanceHeld  = money we already paid that is not tied to a bill (usable on those bills),
+//   balance      = net of everything (bills, payments, returns, opening balance).
+// Using advance on a bill moves money between the first two but never changes the balance: the advance
+// already reduced the balance on the day it was paid.
 const getVendor = async (id) => {
   const v = await q.findVendor(id);
   if (!v) throw ApiError.notFound('Vendor not found');
-  return toVendor(v);
+  const [held, open] = await Promise.all([advanceHeld(id), q.vendorOpenPurchases(id)]);
+  return {
+    ...toVendor(v),
+    advanceHeld: Math.max(0, held),
+    unpaidBills: round4(open.reduce((sum, r) => sum + Number(r.outstanding), 0)),
+  };
 };
 
 const createVendor = async (body, userId) =>
@@ -412,6 +423,54 @@ const createPayment = async (vendorId, body, userId) =>
     };
   });
 
+// Spend advance money (paid to the vendor but not tied to a bill) on chosen open bills, oldest advance first.
+// The money was already paid; this only ties it to those bills so they show as paid.
+const clearBills = async (vendorId, { purchaseIds }) =>
+  withWriteTx(async (client) => {
+    requireActiveVendor(await q.findVendor(vendorId, client));
+    const unique = [...new Set(purchaseIds)];
+    const open = new Map((await q.vendorOpenPurchases(vendorId, client)).map((r) => [r.purchase_id, r]));
+    const targets = unique.map((id) => {
+      const p = open.get(id);
+      if (!p) throw ApiError.badRequest('One of the bills is not an unpaid bill of this vendor');
+      return p;
+    });
+    const need = round4(targets.reduce((sum, t) => sum + Number(t.outstanding), 0));
+    const credits = (await q.unallocatedVendorPayments(vendorId, client)).map((r) => ({ id: r.id, left: round4(Number(r.free)) }));
+    // Money the vendor already gave back is no longer sitting with them as an advance.
+    let givenBack = round4(await q.vendorReceivedTotal(vendorId, client));
+    for (const c of credits) {
+      if (givenBack <= 0) break;
+      const d = Math.min(c.left, givenBack);
+      c.left = round4(c.left - d);
+      givenBack = round4(givenBack - d);
+    }
+    const available = round4(credits.reduce((sum, c) => sum + c.left, 0));
+    if (available + 0.001 < need) {
+      throw ApiError.badRequest(
+        `Advance paid to this vendor covers ${available}, but the selected bills need ${need}. Pay the vendor first, or select fewer bills.`
+      );
+    }
+    const applied = [];
+    for (const t of targets) {
+      let left = round4(Number(t.outstanding));
+      for (const c of credits) {
+        if (left <= 0) break;
+        if (c.left <= 0) continue;
+        const take = round4(Math.min(left, c.left));
+        await q.addVendorPaymentAllocation({ paymentId: c.id, purchaseId: t.purchase_id, amount: take }, client);
+        c.left = round4(c.left - take);
+        left = round4(left - take);
+        applied.push({ purchaseId: t.purchase_id, paymentId: c.id, amount: take });
+      }
+    }
+    return {
+      cleared: targets.map((t) => ({ id: t.purchase_id, purchaseNo: t.purchase_no })),
+      applied,
+      advanceLeft: round4(credits.reduce((sum, c) => sum + c.left, 0)),
+    };
+  });
+
 const listVendorPayments = async (vendorId) => {
   const v = await q.findVendor(vendorId);
   if (!v) throw ApiError.notFound('Vendor not found');
@@ -423,6 +482,7 @@ const listVendorPayments = async (vendorId) => {
     amount: Number(r.amount),
     method: r.method,
     reference: r.reference,
+    notes: r.notes,
     status: r.status,
     direction: r.direction, // 'out' = paid to the vendor, 'in' = received from the vendor
     allocated: Number(r.allocated),
@@ -431,16 +491,30 @@ const listVendorPayments = async (vendorId) => {
   }));
 };
 
-const voidVendorPayment = async (vendorId, paymentId, { reason }, userId) => {
-  const r = await withWriteTx((c) => q.voidVendorPayment(vendorId, paymentId, userId, reason, c));
-  if (!r) throw ApiError.notFound('Payment not found (or already void)');
-  // trg_vendor_payment_refresh re-computes paid_amount on the purchases it was allocated to.
-  return { id: r.id, paymentNo: r.payment_no, status: 'void', reason };
+// Advance still held by the vendor = payments not tied to a bill, minus money the vendor already gave back.
+// (Can be negative only when returns, not payments, are what the vendor handed back against.)
+const advanceHeld = async (vendorId, client) => {
+  const free = (await q.unallocatedVendorPayments(vendorId, client)).reduce((s, r) => s + Number(r.free), 0);
+  return round4(free - (await q.vendorReceivedTotal(vendorId, client)));
 };
+
+const voidVendorPayment = async (vendorId, paymentId, { reason }, userId) =>
+  withWriteTx(async (client) => {
+    const before = await advanceHeld(vendorId, client);
+    const r = await q.voidVendorPayment(vendorId, paymentId, userId, reason, client);
+    if (!r) throw ApiError.notFound('Payment not found (or already void)');
+    // Cancelling money we PAID removes advance. If the vendor has already handed some of it back, that
+    // receipt would be left with nothing behind it, so the receipt has to be cancelled first.
+    if (r.direction === 'out' && before >= -0.001 && (await advanceHeld(vendorId, client)) < -0.001) {
+      throw ApiError.conflict('The vendor has already given part of this money back to you. Cancel that "received from vendor" record first, then cancel this payment.');
+    }
+    // trg_vendor_payment_refresh re-computes paid_amount on the purchases it was allocated to.
+    return { id: r.id, paymentNo: r.payment_no, status: 'void', reason };
+  });
 
 module.exports = {
   voidVendorPayment,
   listVendors, getVendor, createVendor, updateVendor, deleteVendor, vendorLedger, vendorOpenPurchases,
   listPurchases, getPurchase, createPurchase, updatePurchase, voidPurchase,
-  createPayment, listVendorPayments,
+  createPayment, clearBills, listVendorPayments,
 };

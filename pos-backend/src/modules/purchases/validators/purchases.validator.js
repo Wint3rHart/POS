@@ -119,7 +119,18 @@ const createPaymentSchema = z.object({
     if (body.direction === 'in' && (body.allocations || []).length) {
       ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'Money received from a vendor cannot be applied to bills' });
     }
+    // Money paid to a vendor that is not tied to a bill is an ADVANCE: say what it is for.
+    const applied = (body.allocations || []).reduce((s, a) => s + a.amount, 0);
+    if (body.direction === 'out' && applied < body.amount - 0.001 && !(body.notes || '').trim()) {
+      ctx.addIssue({ code: 'custom', path: ['notes'], message: 'Part of this payment is not tied to a bill (an advance). Add a note saying what it is for.' });
+    }
   }),
+});
+
+// Use advance already paid to the vendor to settle chosen unpaid bills.
+const clearBillsSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({ purchaseIds: z.array(uuid).min(1, 'choose at least one bill').max(50) }),
 });
 
 const voidPaymentSchema = z.object({
@@ -132,5 +143,5 @@ const idParam = z.object({ params: z.object({ id: uuid }) });
 module.exports = {
   createVendorSchema, updateVendorSchema, listVendorsSchema,
   createPurchaseSchema, updatePurchaseSchema, voidPurchaseSchema, listPurchasesSchema,
-  createPaymentSchema, idParam, voidPaymentSchema,
+  createPaymentSchema, clearBillsSchema, idParam, voidPaymentSchema,
 };

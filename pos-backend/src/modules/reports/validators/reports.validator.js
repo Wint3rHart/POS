@@ -18,7 +18,8 @@ const profitSchema = z.object({
   query: z.object({
     from: dateStr.optional(),
     to: dateStr.optional(),
-    groupBy: z.enum(['product', 'day']).optional().default('product'),
+    categoryId: z.string().uuid().optional(),
+    groupBy: z.enum(['product', 'category', 'day']).optional().default('product'),
   }),
 });
 

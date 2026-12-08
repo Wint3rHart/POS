@@ -48,8 +48,8 @@ export default function SaleDetailPage({ params }) {
       <div className="grid gap-3 sm:grid-cols-4">
         <StatCard label="Total" value={fmtMoney(s.total)} sub={s.discount ? `After ${fmtMoney(s.discount)} header discount` : undefined} />
         <StatCard label="Paid" value={fmtMoney(s.paidAmount)} tone="green" />
-        <StatCard label="Outstanding" value={fmtMoney(s.outstanding)} tone={s.outstanding > 0 ? 'red' : undefined} />
-        {can('report.view') && <StatCard label="Profit on this sale" value={fmtMoney(profit)} />}
+        <StatCard label="Outstanding" value={fmtMoney(isVoid ? 0 : s.outstanding)} tone={!isVoid && s.outstanding > 0 ? 'red' : undefined} sub={s.dueDate && s.status !== 'void' ? `Due ${fmtDate(s.dueDate)}${s.overdue ? ' · past due' : ''}` : undefined} />
+        {can('report.view') && <StatCard label="Profit on this sale" value={fmtMoney(profit)} tone={profit < 0 ? 'red' : undefined} sub="After the bill discount" />}
       </div>
       {s.notes && <p className="mt-3 rounded-md bg-brass-50 px-3 py-2 text-sm">{s.notes}</p>}
 
@@ -94,7 +94,7 @@ export default function SaleDetailPage({ params }) {
       </div>
 
       <ReasonDialog open={voiding} onClose={() => setVoiding(false)} title={`Void ${s.invoiceNo}?`} confirmLabel="Void sale" loading={voidSale.isPending}
-        description="Stock goes back on the shelf and any walk-in payment is cancelled. This cannot be undone." onConfirm={(r) => voidSale.mutate(r)} />
+        description={s.customerId ? "Stock goes back on the shelf and the receipt is stamped VOIDED. Any payment already taken stays on the customer's account as an advance (void that payment separately if the money is being returned). This cannot be undone." : "Stock goes back on the shelf, the receipt is stamped VOIDED and the walk-in payment is cancelled. This cannot be undone."} onConfirm={(r) => voidSale.mutate(r)} />
       <Modal open={editing} onClose={() => setEditing(false)} title="Edit note" size="sm"
         footer={<><Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button><Button loading={saveNotes.isPending} onClick={() => saveNotes.mutate()}>Save</Button></>}>
         <p className="mb-2 text-xs text-ink-3">Only the note can change on a saved invoice. To correct items or amounts, void the sale and ring it up again.</p>

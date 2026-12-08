@@ -9,10 +9,11 @@ router.use('/auth', require('../modules/login/routes/auth.routes'));
 // replayed response can never be served to (or leaked across) unauthenticated callers.
 const authenticate = require('../middlewares/authenticate');
 const idempotency = require('../middlewares/idempotency');
-router.use(['/categories', '/products', '/vendors', '/purchases', '/customers', '/sales',
+router.use(['/categories', '/category-groups', '/products', '/vendors', '/purchases', '/customers', '/sales',
   '/sale-returns', '/purchase-returns', '/expenses', '/cash', '/day-closings', '/reports'], authenticate, idempotency);
 
 router.use('/categories', require('../modules/products/routes/categories.routes'));
+router.use('/category-groups', require('../modules/products/routes/category-groups.routes'));
 router.use('/products', require('../modules/products/routes/products.routes'));
 router.use('/vendors', require('../modules/purchases/routes/vendors.routes'));
 router.use('/purchases', require('../modules/purchases/routes/purchases.routes'));

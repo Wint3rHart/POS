@@ -1,24 +1,22 @@
 'use client';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Minus, Plus, ShieldAlert, Trash2, UserPlus, X } from 'lucide-react';
-import { toast } from 'sonner';
+import { AlertTriangle, Minus, Plus, ShieldAlert, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { clean, round2, round4 } from '@/lib/utils';
-import { fmtMoney, fmtNum, fmtQty, stockText } from '@/lib/format';
-import { useDebounced } from '@/hooks/useDebounced';
+import { fmtMoney, fmtNum, fmtQty, stockText, today } from '@/lib/format';
 import { useMutate } from '@/hooks/useMutate';
-import { Badge, Button, Card, Field, Input, Select, Spinner } from '@/components/ui';
+import { Badge, Button, Card, Field, Input, Select } from '@/components/ui';
 import CustomerForm from '@/components/customers/CustomerForm';
+import ProductPicker from '@/components/common/ProductPicker';
+import PartyPicker from '@/components/common/PartyPicker';
 import Receipt from '@/components/sales/Receipt';
 
 const priceOf = (unit, saleType) => (saleType === 'wholesale' ? unit.wholesalePrice : unit.retailPrice);
 
 function PosScreen() {
   const { can } = useAuth();
-  const qc = useQueryClient();
   const presetCustomer = useSearchParams().get('customer');
   const canPrice = can('price.manage');
   const canOverrideCredit = can('credit.override');
@@ -32,28 +30,17 @@ function PosScreen() {
   const [method, setMethod] = useState('cash');
   const [reference, setReference] = useState('');
   const [received, setReceived] = useState(''); // amount paid now
+  const [dueDate, setDueDate] = useState('');
   const [taxInvoice, setTaxInvoice] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [newCust, setNewCust] = useState(false);
   // One idempotency key per sale attempt: a double-click or network retry replays instead of duplicating.
   const [idemKey, setIdemKey] = useState(api.newKey);
 
-  // ── product search ──
-  const [term, setTerm] = useState('');
-  const dterm = useDebounced(term, 250);
   const searchRef = useRef(null);
-  const results = useQuery({
-    queryKey: ['products', 'pos', dterm], enabled: dterm.trim().length > 0,
-    queryFn: () => api.get('/products', { q: dterm.trim(), isActive: 'true', limit: 12 }),
-  });
-
-  // ── customer search ──
-  const [cTerm, setCTerm] = useState('');
-  const dC = useDebounced(cTerm, 250);
-  const custs = useQuery({ queryKey: ['customers', 'pos', dC], enabled: dC.trim().length > 0, queryFn: () => api.get('/customers', { q: dC.trim(), isActive: 'true', limit: 8 }) });
 
   const selectCustomer = useCallback((c) => {
-    setCustomer(c); setCTerm('');
+    setCustomer(c);
     if (c) setSaleType(c.defaultPriceTier);
   }, []);
   useEffect(() => {
@@ -67,25 +54,14 @@ function PosScreen() {
     setLines((ls) => ls.map((l) => { const u = l.units.find((x) => x.id === l.unitId); return { ...l, unitPrice: priceOf(u, t) }; }));
   };
 
-  const addProduct = async (p) => {
-    try {
-      const full = await qc.fetchQuery({ queryKey: ['product', p.id], queryFn: () => api.get(`/products/${p.id}`), staleTime: 0 });
-      if (!full.units.length) return toast.error(`${full.name} has nothing to sell by yet. Open the product and add a way of selling it (for example “kg” or “Piece”).`);
-      const unit = full.units.find((u) => u.isDefault) || full.units[0];
-      setLines((ls) => {
-        const existing = ls.find((l) => l.product.id === full.id && l.unitId === unit.id);
-        if (existing) return ls.map((l) => (l === existing ? { ...l, qty: round4((Number(l.qty) || 0) + 1) } : l));
-        return [...ls, { key: api.newKey(), product: full, stockBase: Number(full.stock.base) || 0, /* full.stock also carries sealed / looseBase */ units: full.units, unitId: unit.id, qty: 1, unitPrice: priceOf(unit, saleType), discount: 0 }];
-      });
-      setTerm(''); searchRef.current?.focus();
-    } catch (e) { toast.error(e.message); }
-  };
-
-  // Barcode scanners type the code then Enter: add on an exact barcode match.
-  const onSearchEnter = async (e) => {
-    if (e.key !== 'Enter' || !results.data?.items?.length) return;
-    e.preventDefault();
-    addProduct(results.data.items[0]);
+  const addProduct = (full) => {
+    const unit = full.units.find((u) => u.isDefault) || full.units[0];
+    setLines((ls) => {
+      const existing = ls.find((l) => l.product.id === full.id && l.unitId === unit.id);
+      if (existing) return ls.map((l) => (l === existing ? { ...l, qty: round4((Number(l.qty) || 0) + 1) } : l));
+      return [...ls, { key: api.newKey(), product: full, stockBase: Number(full.stock.base) || 0, units: full.units, unitId: unit.id, qty: 1, unitPrice: priceOf(unit, saleType), discount: 0 }];
+    });
+    searchRef.current?.focus();
   };
 
   const patchLine = (key, patch) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -149,15 +125,18 @@ function PosScreen() {
     calc.overDiscount && `Discount above the allowed ${fmtMoney(calc.allowedDisc)} needs a manager`,
     anyBelow && 'A price is below list; needs a manager',
     anyShort && 'Not enough stock for one or more items',
-    anyPackProblem && 'Bags, cartons and bottles must be whole numbers, and a full bag/carton needs enough UNOPENED ones in stock. Sell the rest by kg / piece',
-    walkIn && Number(received) > 0 && Number(received) < calc.total && 'Walk-in sales must be paid in full',
+    anyPackProblem && 'A bag / carton can only be sold whole, and only if you still have that many closed ones. Sell the rest by kg / litre / piece instead',
+    walkIn && Number(received) > 0 && Number(received) < calc.total && 'A customer who is not saved must pay in full. Choose a customer to put part on credit',
     overPaid && 'Amount received cannot be more than the bill total',
     overLimit && !canOverrideCredit && 'Customer would exceed their credit limit',
+    !walkIn && creditPart > 0 && !dueDate && 'A credit sale needs a due date',
+    !walkIn && creditPart > 0 && dueDate && dueDate < today() && 'Due date cannot be before today',
   ].filter(Boolean);
 
   const submit = useMutate(() => {
     const body = clean({
       customerId: customer?.id, saleType, discount: calc.hd || undefined, isTaxInvoice: taxInvoice || undefined, notes: notes.trim(),
+      dueDate: !walkIn && creditPart > 0 ? dueDate : undefined,
       items: lines.map((l) => ({ productId: l.product.id, productUnitId: l.unitId, qty: Number(l.qty), unitPrice: Number(l.unitPrice), ...(Number(l.discount) ? { discount: Number(l.discount) } : {}) })),
     });
     if (payNow > 0) body.payment = clean({ amount: payNow, method, reference: reference.trim() });
@@ -169,7 +148,7 @@ function PosScreen() {
   });
 
   const reset = () => {
-    setLines([]); setCustomer(null); setSaleType('retail'); setHeaderDiscount(''); setNotes(''); setMethod('cash'); setReference(''); setReceived(''); setTaxInvoice(false);
+    setLines([]); setCustomer(null); setSaleType('retail'); setHeaderDiscount(''); setNotes(''); setMethod('cash'); setReference(''); setReceived(''); setDueDate(''); setTaxInvoice(false);
     setReceipt(null); setIdemKey(api.newKey()); searchRef.current?.focus();
   };
 
@@ -186,32 +165,15 @@ function PosScreen() {
     <div className="grid gap-4 xl:grid-cols-[1fr_24rem]">
       {/* ── left: search + cart ── */}
       <div className="space-y-4">
-        <Card className="p-3">
-          <div className="relative">
-            <Input ref={searchRef} autoFocus value={term} onChange={(e) => setTerm(e.target.value)} onKeyDown={onSearchEnter}
-              placeholder="Scan barcode or search product name / SKU  (press / to focus)" className="!py-3 text-base" />
-            {dterm.trim() && (
-              <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-80 overflow-y-auto rounded-md border border-line bg-white shadow-pop">
-                {results.isFetching && !results.data ? <div className="p-3"><Spinner /></div>
-                  : !results.data?.items?.length ? <div className="p-3 text-sm text-ink-2">No product matches “{dterm}”.</div>
-                  : results.data.items.map((p) => (
-                    <button key={p.id} onClick={() => addProduct(p)} className="flex w-full items-center justify-between gap-3 border-b border-line px-3 py-2 text-left last:border-0 hover:bg-pine-50">
-                      <span><span className="font-semibold">{p.name}</span>{p.sku && <span className="ml-2 text-xs text-ink-3">{p.sku}</span>}</span>
-                      <span className={`text-xs ${Number(p.stockBase) <= 0 ? 'font-bold text-danger-500' : 'text-ink-2'}`}>{fmtQty(p.stockBase)} {p.baseUnit}</span>
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
-        </Card>
+        <ProductPicker inputRef={searchRef} onPick={addProduct} placeholder="Scan barcode or search name / SKU  (press / to focus)" />
 
         <Card>
           {!lines.length ? (
-            <div className="px-6 py-16 text-center text-sm text-ink-2">The bill is empty. Scan or search a product to start.</div>
+            <div className="px-6 py-16 text-center text-sm text-ink-2">The bill is empty. Search or scan a product to start.<br /><span className="text-xs text-ink-3">Pick the single unit (kg, litre, piece) to sell loose. Pick the bag / carton to sell a whole closed one.</span></div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[720px]">
-                <thead><tr><th className="th">Item</th><th className="th">Sell by</th><th className="th">How many</th><th className="th text-right">Price</th><th className="th text-right">Discount</th><th className="th text-right">Total</th><th className="th" /></tr></thead>
+                <thead><tr><th className="th">Item</th><th className="th">Sell as</th><th className="th">How many</th><th className="th text-right">Price of ONE</th><th className="th text-right">Total</th><th className="th" /></tr></thead>
                 <tbody>
                   {calc.rows.map(({ l, u, lineTotal, short, below, listPrice, qtyBase, packShort, fraction, willOpen, packAvail }) => (
                     <tr key={l.key} className="align-top">
@@ -219,10 +181,11 @@ function PosScreen() {
                         {short && <div className="mt-0.5 flex items-center gap-1 text-xs font-semibold text-danger-500"><AlertTriangle className="h-3 w-3" />Only {fmtQty(l.stockBase)} {l.product.baseUnit} in stock (need {fmtQty(qtyBase)})</div>}
                         {packShort && <div className="mt-0.5 flex items-center gap-1 text-xs font-semibold text-danger-500"><AlertTriangle className="h-3 w-3" />Only {packAvail} unopened {u.label} left. For more, sell by {l.product.baseUnit} instead.</div>}
                         {fraction && <div className="mt-0.5 text-xs font-semibold text-danger-500">{u.isSealedPack ? `${u.label} must be a whole number (1, 2, 3…). Sell the rest by ${l.product.baseUnit}` : `${l.product.name} is counted one by one: type a whole number (1, 2, 3…).`}</div>}
-                        {willOpen > 0 && <div className="mt-0.5 text-xs text-brass-600">A bag/carton will be opened for you automatically ({willOpen}).</div>}
+                        {willOpen > 0 && <div className="mt-0.5 text-xs text-brass-600">A closed pack will be opened for you ({willOpen}).</div>}
                         <div className="mt-0.5 text-xs text-ink-3">In stock: {stockText(l.product.stock, l.product.baseUnit)}</div>
                         {below && <div className="mt-0.5 text-xs text-brass-600">Below list price {fmtNum(listPrice)}{!canPrice && ' – needs manager'}</div>}</td>
-                      <td className="td"><Select value={l.unitId} onChange={(e) => changeUnit(l, e.target.value)} className="!w-auto !py-1.5">{l.units.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}</Select></td>
+                      <td className="td"><Select value={l.unitId} onChange={(e) => changeUnit(l, e.target.value)} className="!w-auto !py-1.5">{l.units.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}</Select>
+                        <div className="mt-0.5 text-[11px] text-ink-3">{u.isSealedPack ? 'Closed pack, sold whole' : 'Loose'}</div></td>
                       <td className="td">
                         <div className="flex items-center gap-1">
                           <button className="rounded border border-line p-1 hover:bg-paper-2" aria-label="Decrease" onClick={() => patchLine(l.key, { qty: (Number(l.qty) || 0) <= 1 ? l.qty : Math.max(1, round4((Number(l.qty) || 0) - 1)) })}><Minus className="h-3 w-3" /></button>
@@ -231,16 +194,14 @@ function PosScreen() {
                         </div>
                         {l.product.baseUnit !== 'piece' && !u.isSealedPack && (
                           <div className="mt-1 flex items-center gap-1 text-xs text-ink-2">
-                            <span>or Rs</span>
-                            <Input type="number" step="any" min="0" placeholder="amount" value={l.amt ?? ''} aria-label="Sell by amount"
+                            <span title="Customer asks for Rs 400 worth? Type 400 and the amount is filled in for you">or Rs worth</span>
+                            <Input type="number" step="any" min="0" placeholder="e.g. 400" value={l.amt ?? ''} aria-label="Sell by amount"
                               onChange={(e) => { const a = Number(e.target.value); const pr = Number(l.unitPrice) || 0; patchLine(l.key, a > 0 && pr > 0 ? { amt: e.target.value, qty: round4(a / pr) } : { amt: e.target.value }); }}
                               className="!w-24 !py-1" />
                           </div>
                         )}
-                        {l.product.baseUnit !== 'piece' && !u.isSealedPack && <div className="mt-0.5 text-[11px] text-ink-3">Customer wants Rs 400 worth? Type 400 here; the {l.product.baseUnit} fills in by itself.</div>}
                       </td>
                       <td className="td"><Input type="number" step="any" min="0" value={l.unitPrice} disabled={!canPrice} title={canPrice ? '' : 'Only managers can change the price'} onChange={(e) => patchLine(l.key, { unitPrice: e.target.value })} className="!w-28 !py-1.5 text-right" aria-label="Unit price" /></td>
-                      <td className="td"><Input type="number" step="any" min="0" value={l.discount || ''} placeholder="0" onChange={(e) => patchLine(l.key, { discount: e.target.value })} className="!w-24 !py-1.5 text-right" aria-label="Line discount" /></td>
                       <td className="td text-right font-bold">{fmtNum(lineTotal)}</td>
                       <td className="td"><button aria-label="Remove item" className="text-danger-500" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><Trash2 className="h-4 w-4" /></button></td>
                     </tr>
@@ -259,25 +220,12 @@ function PosScreen() {
             <h3 className="text-sm font-bold">Customer</h3>
             {can('customer.create') && <button className="flex items-center gap-1 text-xs font-semibold text-pine-600" onClick={() => setNewCust(true)}><UserPlus className="h-3.5 w-3.5" />New</button>}
           </div>
-          {customer ? (
-            <div className="rounded-md bg-pine-50 p-3 text-sm">
-              <div className="flex items-start justify-between"><div><div className="font-bold">{customer.name}</div><div className="text-xs text-ink-2">{customer.phone}</div></div>
-                <button aria-label="Clear customer" onClick={() => selectCustomer(null)}><X className="h-4 w-4 text-ink-3" /></button></div>
-              <div className="mt-2 grid grid-cols-2 gap-1 text-xs">
-                <span className="text-ink-2">Owes now</span><b className="text-right">{fmtMoney(customer.balance)}</b>
-                <span className="text-ink-2">Credit limit</span><b className="text-right">{customer.creditLimit === null ? 'None' : fmtMoney(customer.creditLimit)}</b>
-                <span className="text-ink-2">Standing discount</span><b className="text-right">{customer.defaultDiscountPct}%</b>
-              </div>
-            </div>
-          ) : (
-            <div className="relative">
-              <Input value={cTerm} onChange={(e) => setCTerm(e.target.value)} placeholder="Walk-in. Search to attach a customer" />
-              {dC.trim() && (
-                <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-md border border-line bg-white shadow-pop">
-                  {!custs.data?.items?.length ? <div className="p-3 text-sm text-ink-2">{custs.isFetching ? 'Searching…' : 'No customer found'}</div>
-                    : custs.data.items.map((c) => <button key={c.id} onClick={() => selectCustomer(c)} className="block w-full border-b border-line px-3 py-2 text-left text-sm last:border-0 hover:bg-pine-50"><b>{c.name}</b> <span className="text-xs text-ink-3">{c.phone}</span></button>)}
-                </div>
-              )}
+          <PartyPicker kind="customers" value={customer} onChange={selectCustomer} placeholder="Walk-in if left empty. Choose a customer" />
+          {customer && (
+            <div className="mt-2 grid grid-cols-2 gap-1 text-xs">
+              <span className="text-ink-2">Owes now</span><b className="text-right">{fmtMoney(customer.balance)}</b>
+              <span className="text-ink-2">Credit limit</span><b className="text-right">{customer.creditLimit === null || customer.creditLimit === undefined ? 'None' : fmtMoney(customer.creditLimit)}</b>
+              <span className="text-ink-2">Standing discount</span><b className="text-right">{customer.defaultDiscountPct || 0}%</b>
             </div>
           )}
           <div className="mt-3 grid grid-cols-2 gap-1 rounded-md bg-paper p-1" role="group" aria-label="Price tier">
@@ -290,7 +238,7 @@ function PosScreen() {
         <Card className="p-4">
           <dl className="space-y-1.5 text-sm">
             <div className="flex justify-between"><dt className="text-ink-2">Items subtotal</dt><dd>{fmtNum(calc.gross)}</dd></div>
-            <div className="flex items-center justify-between gap-3"><dt className="text-ink-2">Extra discount</dt>
+            <div className="flex items-center justify-between gap-3"><dt className="text-ink-2">Discount (whole bill)</dt>
               <dd><Input type="number" step="any" min="0" value={headerDiscount} onChange={(e) => setHeaderDiscount(e.target.value)} placeholder="0" className="!w-28 !py-1 text-right" aria-label="Bill discount" /></dd></div>
             {calc.totalDiscount > 0 && <div className="flex justify-between text-ink-2"><dt>Total discount</dt><dd>−{fmtNum(calc.totalDiscount)}</dd></div>}
           </dl>
@@ -301,7 +249,7 @@ function PosScreen() {
         <Card className="p-4">
           <div className="grid grid-cols-2 gap-3">
             <Field label="Method"><Select value={method} onChange={(e) => setMethod(e.target.value)}>{['cash', 'bank', 'cheque', 'other'].map((m) => <option key={m}>{m}</option>)}</Select></Field>
-            <Field label={walkIn ? 'Cash received' : 'Paying now'}>
+            <Field label={walkIn ? 'Customer pays' : 'Customer pays now'}>
               <Input type="number" step="any" min="0" max={calc.total || undefined} value={received} placeholder={walkIn ? fmtNum(calc.total) : '0'} onChange={(e) => setReceived(e.target.value)} />
             </Field>
             {method !== 'cash' && <Field label="Reference" className="col-span-2"><Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} /></Field>}
@@ -312,10 +260,16 @@ function PosScreen() {
               {overLimit && <ShieldAlert className="mr-1 inline h-3.5 w-3.5" />}
               {fmtMoney(creditPart)} goes on credit. Balance becomes <b>{fmtMoney(balanceAfter)}</b>
               {overLimit && (canOverrideCredit ? ` (over the ${fmtMoney(customer.creditLimit)} limit; you can override)` : ` and exceeds the ${fmtMoney(customer.creditLimit)} limit`)}
+              <Field label="Must pay by" className="mt-2">
+                <Input type="date" min={today()} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              </Field>
             </div>
           )}
-          <label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={taxInvoice} onChange={(e) => setTaxInvoice(e.target.checked)} />Tax invoice (shows NTN)</label>
-          <Input className="mt-2" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Note (optional)" maxLength={500} />
+          <details className="mt-3">
+            <summary className="cursor-pointer text-xs font-semibold text-ink-2">More (note, tax invoice)</summary>
+            <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={taxInvoice} onChange={(e) => setTaxInvoice(e.target.checked)} />Tax invoice (shows NTN)</label>
+            <Input className="mt-2" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Note (optional)" maxLength={500} />
+          </details>
           {blockers.length > 0 && lines.length > 0 && <ul className="mt-3 space-y-0.5 text-xs text-danger-500">{blockers.map((b) => <li key={b}>• {b}</li>)}</ul>}
           <Button className="mt-3 w-full !py-3 text-base" variant="brass" disabled={blockers.length > 0} loading={submit.isPending} onClick={() => submit.mutate()}>
             Charge {fmtMoney(calc.total)} <Badge tone="gray">F9</Badge>

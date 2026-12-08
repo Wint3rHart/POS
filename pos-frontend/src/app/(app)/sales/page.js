@@ -5,8 +5,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { daysAgo, fmtDateTime, fmtMoney, today, ymd } from '@/lib/format';
+import { daysAgo, fmtDate, fmtDateTime, fmtMoney, today, ymd } from '@/lib/format';
 import { Badge, Button, Card, DataTable, DateRange, EmptyState, ErrorState, PageHeader, Pagination, Select, StatusBadge } from '@/components/ui';
+import PartyPicker from '@/components/common/PartyPicker';
 
 export default function SalesPage() {
   const { can } = useAuth();
@@ -14,12 +15,13 @@ export default function SalesPage() {
   const [range, setRange] = useState({ from: daysAgo(6), to: today() });
   const [saleType, setSaleType] = useState('');
   const [status, setStatus] = useState('');
+  const [customer, setCustomer] = useState(null);
   const [page, setPage] = useState(1);
   const limit = 50;
   const list = useQuery({
     // sales.sale_date is a timestamptz and the API filters `<= to`, so an inclusive end date is sent as the next day.
-    queryKey: ['sales', { range, saleType, status, page }],
-    queryFn: () => api.get('/sales', { from: range.from || undefined, to: range.to ? ymd(new Date(new Date(`${range.to}T00:00:00`).getTime() + 36e5 * 24)) : undefined, saleType, status, page, limit }),
+    queryKey: ['sales', { range, saleType, status, customerId: customer?.id, page }],
+    queryFn: () => api.get('/sales', { from: range.from || undefined, to: range.to ? ymd(new Date(new Date(`${range.to}T00:00:00`).getTime() + 36e5 * 24)) : undefined, saleType, status, customerId: customer?.id, page, limit }),
     placeholderData: (p) => p,
   });
 
@@ -30,6 +32,7 @@ export default function SalesPage() {
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <DateRange {...range} onChange={(r) => { setRange(r); setPage(1); }} />
+          <div className="w-full sm:w-72"><PartyPicker compact kind="customers" value={customer} onChange={(c) => { setCustomer(c); setPage(1); }} placeholder="Filter by customer…" /></div>
           <Select className="!w-auto" value={saleType} onChange={(e) => { setSaleType(e.target.value); setPage(1); }}><option value="">All types</option><option value="retail">Retail</option><option value="wholesale">Wholesale</option></Select>
           <Select className="!w-auto" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">Active &amp; void</option><option value="active">Active</option><option value="void">Void</option></Select>
         </div>
@@ -41,6 +44,7 @@ export default function SalesPage() {
               { key: 'saleDate', header: 'Date', render: (r) => fmtDateTime(r.saleDate) },
               { key: 'customerName', header: 'Customer', render: (r) => r.customerName || <span className="text-ink-3">Walk-in</span> },
               { key: 'saleType', header: 'Type', render: (r) => <Badge>{r.saleType}</Badge> },
+              { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className={r.overdue ? 'font-bold text-danger-600' : ''}>{fmtDate(r.dueDate)}{r.overdue ? ' · past due' : ''}</span> : '—') },
               { key: 'total', header: 'Total', align: 'right', render: (r) => fmtMoney(r.total) },
               { key: 'paidAmount', header: 'Paid', align: 'right', render: (r) => fmtMoney(r.paidAmount) },
               { key: 'paymentStatus', header: 'Payment', render: (r) => <StatusBadge value={r.paymentStatus} /> },

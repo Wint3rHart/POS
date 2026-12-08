@@ -7,15 +7,17 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { fmtDate, fmtMoney, fmtQty } from '@/lib/format';
 import { useDebounced } from '@/hooks/useDebounced';
-import { Badge, Button, Card, DataTable, EmptyState, ErrorState, PageHeader, Pagination, SearchInput, Select, StatusBadge } from '@/components/ui';
+import { Badge, Button, Card, DataTable, EmptyState, ErrorState, PageHeader, Pagination, SearchInput, StatusBadge } from '@/components/ui';
 import ProductForm from '@/components/products/ProductForm';
 import CategoryManager from '@/components/products/CategoryManager';
+import GroupCategoryFilter from '@/components/products/GroupCategoryFilter';
 
 function ProductsView() {
   const { can } = useAuth();
   const router = useRouter();
   const view = useSearchParams().get('view');
   const [q, setQ] = useState('');
+  const [groupId, setGroupId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
@@ -23,14 +25,13 @@ function ProductsView() {
   const dq = useDebounced(q);
   const limit = 20;
 
-  const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.get('/categories') });
   const list = useQuery({
-    queryKey: ['products', { q: dq, categoryId, page, view }],
+    queryKey: ['products', { q: dq, groupId, categoryId, page, view }],
     queryFn: () => (view === 'expiring'
       ? api.get('/products/stock/expiring').then((rows) => ({ items: rows.map((r) => ({ id: r.productId, batchId: r.batchId, name: r.name, expiryDate: r.expiryDate, qtyRemaining: r.qtyRemaining, daysLeft: r.daysLeft })), total: rows.length, page: 1, limit: rows.length || 1 }))
       : view === 'low'
       ? api.get('/products/stock/low').then((rows) => ({ items: rows.map((r) => ({ id: r.productId, name: r.name, baseUnit: r.baseUnit, stockBase: r.stockBase, stockValue: r.stockValue, reorderLevel: r.reorderLevel, isActive: true })), total: rows.length, page: 1, limit: rows.length || 1 }))
-      : api.get('/products', { q: dq, categoryId, page, limit })),
+      : api.get('/products', { q: dq, groupId, categoryId, page, limit })),
     placeholderData: (p) => p,
   });
 
@@ -46,10 +47,8 @@ function ProductsView() {
         {!view && (
           <div className="flex flex-wrap gap-2 border-b border-line p-3">
             <SearchInput className="w-full sm:w-72" value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Name, SKU or barcode" />
-            <Select className="!w-auto" value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}>
-              <option value="">All categories</option>
-              {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </Select>
+            <GroupCategoryFilter groupId={groupId} categoryId={categoryId}
+              onChange={(v) => { setGroupId(v.groupId); setCategoryId(v.categoryId); setPage(1); }} />
           </div>
         )}
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : (
@@ -64,7 +63,7 @@ function ProductsView() {
             ] : [
               { key: 'name', header: 'Product', render: (r) => <div><div className="font-semibold">{r.name}</div>{r.nameLocal && <div className="text-xs text-ink-3">{r.nameLocal}</div>}</div> },
               { key: 'sku', header: 'SKU', render: (r) => r.sku || '—' },
-              { key: 'categoryName', header: 'Category', render: (r) => r.categoryName || '—' },
+              { key: 'categoryName', header: 'Category', render: (r) => (r.categoryName ? <div><div>{r.categoryName}</div>{r.categoryGroupName && <div className="text-xs text-ink-3">{r.categoryGroupName}</div>}</div> : '—') },
               { key: 'stockBase', header: 'In stock', align: 'right', render: (r) => {
                 const low = r.reorderLevel > 0 && r.stockBase !== null && Number(r.stockBase) <= Number(r.reorderLevel);
                 return <span className={low ? 'font-bold text-danger-500' : ''}>{fmtQty(r.stockBase)} {r.baseUnit}</span>;

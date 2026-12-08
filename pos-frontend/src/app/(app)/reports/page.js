@@ -6,25 +6,35 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import { daysAgo, fmtDate, fmtMoney, fmtQty, today } from '@/lib/format';
+import ProfitLossStatement from '@/components/reports/ProfitLossStatement';
 import { Card, DataTable, DateRange, EmptyState, ErrorState, PageHeader, Select, Input } from '@/components/ui';
 
 const m = (k, header) => ({ key: k, header, align: 'right', render: (r) => fmtMoney(r[k]) });
 const qty = (k, header, unit) => ({ key: k, header, align: 'right', render: (r) => `${fmtQty(r[k])}${unit ? ` ${r[unit] || ''}` : ''}` });
+const profitCol = { key: 'profit', header: 'Profit', align: 'right', render: (r) => <b className={r.profit < 0 ? 'text-danger-500' : 'text-pine-700'}>{r.profit < 0 ? '− ' : ''}{fmtMoney(Math.abs(r.profit))}</b> };
+const marginCol = { key: 'marginPct', header: 'Margin', align: 'right', render: (r) => `${r.marginPct}%` };
 const date = (k, header) => ({ key: k, header, render: (r) => fmtDate(r[k]) });
 
 // One entry per GET /reports/* endpoint.
 const REPORTS = [
+  { id: 'profit-loss', label: 'Profit & loss', path: '/reports/profit-loss', dates: true, custom: true },
+  { id: 'profit', label: 'Profit', path: '/reports/profit', dates: true, groupBy: true,
+    hint: 'Sales − discount − returns = net sales.  Net sales − cost = profit. Shop expenses are in the Profit & loss tab. Tap a category to see its products.',
+    columns: (p) => {
+      const nums = [m('grossSales', 'Sales'), m('billDiscount', 'Discount'), m('returns', 'Returns'), m('revenue', 'Net sales'), m('cost', 'Cost'), profitCol, marginCol];
+      if (p.groupBy === 'day') return [date('saleDay', 'Day'), { key: 'invoices', header: 'Invoices', align: 'right' }, ...nums];
+      if (p.groupBy === 'category') return [{ key: 'categoryName', header: 'Category', render: (r) => <b>{r.categoryName}</b> }, { key: 'products', header: 'Products', align: 'right' }, ...nums];
+      return [{ key: 'productName', header: 'Product', render: (r) => <b>{r.productName}</b> }, { key: 'categoryName', header: 'Category' }, qty('qtyBase', 'Qty sold', 'baseUnit'), ...nums];
+    },
+    rowKey: (r, i, p) => (p.groupBy === 'day' ? String(r.saleDay) : p.groupBy === 'category' ? String(r.categoryId || 'none') : r.productId) },
   { id: 'daily-sales', label: 'Daily sales', path: '/reports/daily-sales', dates: true, rowKey: (r, i) => `${r.saleDay}-${r.saleType}-${i}`,
     columns: [date('saleDay', 'Day'), { key: 'saleType', header: 'Type' }, { key: 'invoices', header: 'Invoices', align: 'right' }, m('gross', 'Gross'), m('discount', 'Discount'), m('net', 'Net'), m('paidToDate', 'Paid'), m('onCreditToDate', 'On credit')] },
-  { id: 'profit', label: 'Profit', path: '/reports/profit', dates: true, groupBy: true,
-    columns: (p) => (p.groupBy === 'day'
-      ? [date('saleDay', 'Day'), { key: 'invoices', header: 'Invoices', align: 'right' }, m('revenue', 'Revenue'), m('cost', 'Cost'), m('profit', 'Profit'), { key: 'marginPct', header: 'Margin', align: 'right', render: (r) => `${r.marginPct}%` }]
-      : [{ key: 'productName', header: 'Product', render: (r) => <b>{r.productName}</b> }, qty('qtyBase', 'Qty sold', 'baseUnit'), m('revenue', 'Revenue'), m('cost', 'Cost'), m('profit', 'Profit'), { key: 'marginPct', header: 'Margin', align: 'right', render: (r) => `${r.marginPct}%` }]),
-    rowKey: (r, i, p) => (p.groupBy === 'day' ? String(r.saleDay) : r.productId) },
   { id: 'best-products', label: 'Best sellers', path: '/reports/best-products', dates: true, sort: true, rowKey: (r) => r.productId,
-    columns: [{ key: 'productName', header: 'Product', render: (r) => <b>{r.productName}</b> }, qty('qtyBase', 'Qty sold', 'baseUnit'), m('revenue', 'Revenue'), m('cost', 'Cost'), m('profit', 'Profit')] },
+    columns: [{ key: 'productName', header: 'Product', render: (r) => <b>{r.productName}</b> }, { key: 'categoryName', header: 'Category' }, qty('qtyBase', 'Qty sold', 'baseUnit'), m('revenue', 'Net sales'), m('cost', 'Cost'), profitCol, marginCol] },
   { id: 'stock', label: 'Stock value', path: '/reports/stock', rowKey: (r) => r.productId, total: { key: 'stockValue', label: 'Total stock value' },
     columns: [{ key: 'name', header: 'Product', render: (r) => <b>{r.name}</b> }, qty('stockBase', 'In stock', 'baseUnit'), qty('reorderLevel', 'Low-stock alert at'), m('stockValue', 'Value')] },
+  { id: 'stock-by-category', label: 'Stock by category', path: '/reports/stock-by-category', rowKey: (r) => r.categoryName, total: { key: 'stockValue', label: 'Total stock value' },
+    columns: [{ key: 'categoryName', header: 'Category', render: (r) => <b>{r.categoryName}</b> }, { key: 'products', header: 'Products', align: 'right' }, m('stockValue', 'Stock value')] },
   { id: 'low-stock', label: 'Low stock', path: '/reports/low-stock', rowKey: (r) => r.productId,
     columns: [{ key: 'name', header: 'Product', render: (r) => <b>{r.name}</b> }, qty('stockBase', 'In stock', 'baseUnit'), qty('reorderLevel', 'Low-stock alert at'), m('stockValue', 'Value')] },
   { id: 'expiring', label: 'Expiring', path: '/reports/expiring', rowKey: (r) => r.batchId,
@@ -50,18 +60,20 @@ export default function ReportsPage() {
   const allowed = can('report.view');
   useEffect(() => { if (!allowed) router.replace('/pos'); }, [allowed, router]);
 
-  const [id, setId] = useState('daily-sales');
+  const [id, setId] = useState('profit-loss');
   const [range, setRange] = useState({ from: daysAgo(29), to: today() });
-  const [groupBy, setGroupBy] = useState('product');
+  const [groupBy, setGroupBy] = useState('category');
+  const [categoryId, setCategoryId] = useState('');
+  const cats = useQuery({ queryKey: ['categories'], queryFn: () => api.get('/categories'), enabled: allowed });
   const [sortBy, setSortBy] = useState('revenue');
   const [limit, setLimit] = useState(20);
   const rep = REPORTS.find((r) => r.id === id);
 
   const params = useMemo(() => ({
     ...(rep.dates ? { from: range.from || undefined, to: range.to || undefined } : {}),
-    ...(rep.groupBy ? { groupBy } : {}),
+    ...(rep.groupBy ? { groupBy, ...(groupBy === 'product' && categoryId ? { categoryId } : {}) } : {}),
     ...(rep.sort ? { sortBy, limit } : {}),
-  }), [rep, range, groupBy, sortBy, limit]);
+  }), [rep, range, groupBy, categoryId, sortBy, limit]);
 
   const q = useQuery({ queryKey: ['reports', id, params], queryFn: () => api.get(rep.path, params), enabled: allowed });
   const columns = typeof rep.columns === 'function' ? rep.columns({ groupBy }) : rep.columns;
@@ -81,7 +93,8 @@ export default function ReportsPage() {
         {(rep.dates || rep.groupBy || rep.sort) && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
             {rep.dates && <DateRange {...range} onChange={setRange} />}
-            {rep.groupBy && <Select className="!w-auto" value={groupBy} onChange={(e) => setGroupBy(e.target.value)}><option value="product">By product</option><option value="day">By day</option></Select>}
+            {rep.groupBy && <Select className="!w-auto" value={groupBy} onChange={(e) => setGroupBy(e.target.value)}><option value="category">By category</option><option value="product">By product</option><option value="day">By day</option></Select>}
+            {rep.groupBy && groupBy === 'product' && <Select className="!w-auto" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}><option value="">All categories</option>{cats.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>}
             {rep.sort && <>
               <Select className="!w-auto" value={sortBy} onChange={(e) => setSortBy(e.target.value)}><option value="revenue">Top by revenue</option><option value="profit">Top by profit</option><option value="qty">Top by quantity</option></Select>
               <Select className="!w-auto" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>{[10, 20, 50, 100].map((n) => <option key={n} value={n}>Top {n}</option>)}</Select>
@@ -89,12 +102,14 @@ export default function ReportsPage() {
           </div>
         )}
         {rep.hint && <p className="border-b border-line px-4 py-2 text-xs text-ink-2">{rep.hint}</p>}
-        {q.error ? <div className="p-4"><ErrorState error={q.error} onRetry={q.refetch} /></div> : (
+        {q.error ? <div className="p-4"><ErrorState error={q.error} onRetry={q.refetch} /></div> : rep.custom ? (
+          q.isLoading ? <div className="p-6 text-sm text-ink-3">Loading…</div> : <ProfitLossStatement d={q.data} />
+        ) : (
           <DataTable loading={q.isLoading} rows={q.data?.map((r, i) => ({ ...r, __k: rep.rowKey(r, i, { groupBy }) }))} rowKey="__k" columns={columns}
-            onRowClick={rep.link ? (r) => router.push(rep.link(r)) : undefined}
+            onRowClick={rep.link ? (r) => router.push(rep.link(r)) : (rep.id === 'profit' && groupBy === 'category' && cats.data ? (r) => { const c = cats.data.find((x) => x.id === r.categoryId); setCategoryId(c ? c.id : ''); setGroupBy('product'); } : undefined)}
             empty={<EmptyState title="Nothing to show" hint="No rows match this report for the selected period." />} />
         )}
-        {total !== null && q.data.length > 0 && <div className="flex justify-between border-t border-line bg-paper px-4 py-2.5 text-sm"><span className="font-semibold text-ink-2">{rep.total.label}</span><b>{fmtMoney(total)}</b></div>}
+        {total !== null && !rep.custom && q.data.length > 0 && <div className="flex justify-between border-t border-line bg-paper px-4 py-2.5 text-sm"><span className="font-semibold text-ink-2">{rep.total.label}</span><b>{fmtMoney(total)}</b></div>}
       </Card>
     </>
   );

@@ -3,6 +3,21 @@
 const svc = require('../services/products.service');
 const asyncHandler = require('../../../utils/asyncHandler');
 
+// ── Category groups ──────────────────────────────────────────────────────
+exports.listGroups = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.listGroups() });
+});
+exports.createGroup = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await svc.createGroup(req.body) });
+});
+exports.updateGroup = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.updateGroup(req.params.id, req.body) });
+});
+exports.deleteGroup = asyncHandler(async (req, res) => {
+  const r = await svc.deleteGroup(req.params.id);
+  res.json({ success: true, message: 'Group deleted', data: r });
+});
+
 // ── Categories ───────────────────────────────────────────────────────────
 exports.listCategories = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.listCategories() });

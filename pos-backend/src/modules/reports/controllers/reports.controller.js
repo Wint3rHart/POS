@@ -12,6 +12,12 @@ exports.dailySales = asyncHandler(async (req, res) => {
 exports.profit = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.profit(req.query) });
 });
+exports.profitLoss = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.profitLoss(req.query) });
+});
+exports.stockByCategory = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.stockByCategory() });
+});
 exports.bestProducts = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.bestProducts(req.query) });
 });

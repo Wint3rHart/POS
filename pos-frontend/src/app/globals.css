@@ -23,12 +23,23 @@
   .td { @apply border-b border-line px-3 py-2.5 text-sm; }
 }
 
-/* Receipt printing: only #receipt is visible, sized for an 80mm thermal roll. */
+/* Receipt look: Urdu text, boxed item table. */
+.urdu { font-family: 'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', 'Noto Naskh Arabic', 'Segoe UI', Tahoma, sans-serif; direction: rtl; unicode-bidi: plaintext; }
+.rc-table th, .rc-table td { border: 1px solid #000; padding: 2px 3px; }
+.rc-table th { font-weight: 600; text-align: center; }
+.rc-num { text-align: center; white-space: nowrap; }
+.rc-row { display: flex; justify-content: space-between; gap: 6px; padding: 2px 4px; }
+
+/* Printing: only .print-root is visible. A sale receipt is a narrow 80mm roll (height follows the content);
+   a statement uses a normal page. */
+@page receipt { size: 80mm auto; margin: 0; }
 @media print {
   body * { visibility: hidden !important; }
-  #receipt, #receipt * { visibility: visible !important; }
-  #receipt { position: absolute; left: 0; top: 0; width: 80mm; padding: 4mm; font-size: 11px; color: #000; }
-  @page { size: 80mm auto; margin: 0; }
+  .print-root, .print-root * { visibility: visible !important; }
+  .print-root { position: absolute; left: 0; top: 0; color: #000; background: #fff; }
+  #receipt.print-root { page: receipt; width: 76mm; margin: 0 2mm; padding: 2mm 0 6mm; font-size: 11px; }
+  #statement.print-root { width: 100%; padding: 6mm; font-size: 12px; }
+  @page { margin: 8mm; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

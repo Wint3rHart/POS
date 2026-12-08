@@ -559,7 +559,7 @@ describe(
     });
 
     it('voids a vendor payment (new endpoint)', async () => {
-      const pay = await req('POST', `/vendors/${state.vendorId}/payments`, { token: state.adminToken, body: { amount: 50, method: 'cash' } });
+      const pay = await req('POST', `/vendors/${state.vendorId}/payments`, { token: state.adminToken, body: { amount: 50, method: 'cash', notes: 'test advance' } });
       assert.equal(pay.status, 201);
       const vp = await req('POST', `/vendors/${state.vendorId}/payments/${pay.body.data.id}/void`, { token: state.adminToken, body: { reason: 'typo' } });
       assert.equal(vp.status, 200, JSON.stringify(vp.body));

@@ -28,6 +28,17 @@ export const today = () => ymd();
 export const daysAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return ymd(d); };
 export const monthStart = () => { const d = new Date(); d.setDate(1); return ymd(d); };
 
+// Plain-language labels for ledger entries and cash-book sources (falls back to Title Case).
+const ENTRY_LABELS = {
+  payment: 'Received from customer',
+  payment_out: 'Paid to customer',
+  vendor_payment: 'Paid to vendor',
+  vendor_receipt: 'Received from vendor',
+  customer_payment: 'Received from customer',
+  customer_payout: 'Paid to customer',
+};
+export const entryLabel = (t) => ENTRY_LABELS[t] || titleCase(t);
+
 export const titleCase = (s) => (s ? String(s).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '');
 
 /**

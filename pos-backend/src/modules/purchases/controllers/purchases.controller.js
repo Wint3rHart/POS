@@ -50,6 +50,9 @@ exports.voidPurchase = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.voidPurchase(req.params.id, req.body, req.user.id) });
 });
 
+exports.clearBills = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.clearBills(req.params.id, req.body) });
+});
 exports.voidVendorPayment = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.voidVendorPayment(req.params.id, req.params.paymentId, req.body, req.user.id) });
 });
