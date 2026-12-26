@@ -45,6 +45,12 @@ exports.customerOverLimit = asyncHandler(async (req, res) => {
 exports.stockReconciliation = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.stockReconciliation() });
 });
+exports.vendorPayables = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.vendorPayables() });
+});
+exports.dueReminders = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.dueReminders() });
+});
 exports.negativeStock = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.negativeStock() });
 });

@@ -12,6 +12,7 @@ import { useMutate } from '@/hooks/useMutate';
 import { Badge, Button, Card, DataTable, ErrorState, PageHeader, PageLoader, PaymentRecordBadge, ReasonDialog, StatCard, StatusBadge } from '@/components/ui';
 import VendorForm from '@/components/vendors/VendorForm';
 import PaymentDialog from '@/components/customers/PaymentDialog';
+import DueBadge from '@/components/common/DueBadge';
 
 const TABS = [['ledger', 'Ledger'], ['open', 'Unpaid bills'], ['payments', 'Payments'], ['purchases', 'Purchases'], ['returns', 'Returns']];
 
@@ -24,23 +25,25 @@ export default function VendorDetailPage({ params }) {
   const [pay, setPay] = useState(false);
   const [receive, setReceive] = useState(false); // receiving money back from the vendor
   const [picked, setPicked] = useState({});
+  const [partAmt, setPartAmt] = useState({}); // advance to use per ticked bill (blank = whole bill)
   const [voiding, setVoiding] = useState(null); // the payment row being cancelled
 
   const vendor = useQuery({ queryKey: ['vendor', id], queryFn: () => api.get(`/vendors/${id}`) });
   const ledger = useQuery({ queryKey: ['vendor', id, 'ledger'], queryFn: () => api.get(`/vendors/${id}/ledger`), enabled: tab === 'ledger' });
   const open = useQuery({ queryKey: ['vendor', id, 'open'], queryFn: () => api.get(`/vendors/${id}/open-purchases`), enabled: tab === 'open' });
   const pays = useQuery({ queryKey: ['vendor', id, 'payments'], queryFn: () => api.get(`/vendors/${id}/payments`), enabled: tab === 'payments' });
+  const uses = useQuery({ queryKey: ['vendor', id, 'advance-uses'], queryFn: () => api.get(`/vendors/${id}/advance-uses`), enabled: tab === 'payments' });
   const purchases = useQuery({ queryKey: ['purchases', { vendorId: id }], queryFn: () => api.get('/purchases', { vendorId: id, limit: 50 }), enabled: tab === 'purchases' && can('purchase.view') });
   const returns = useQuery({ queryKey: ['purchase-returns', { vendorId: id }], queryFn: () => api.get('/purchase-returns', { vendorId: id, limit: 50 }), enabled: tab === 'returns' && can('purchase.view') });
-  const clear = useMutate((purchaseIds) => api.post(`/vendors/${id}/clear-bills`, { purchaseIds }), {
-    success: (d) => `${d.cleared.length} bill(s) marked paid from advance. Advance left: ${fmtMoney(d.advanceLeft)}`,
+  const clear = useMutate((allocations) => api.post(`/vendors/${id}/clear-bills`, { allocations }), {
+    success: (d) => `${fmtMoney(d.advanceUsed)} paid from advance${d.cleared.length ? ` · ${d.cleared.length} bill(s) fully paid` : ''}${d.partial?.length ? ` · ${d.partial.length} part-paid` : ''}. Advance left: ${fmtMoney(d.advanceLeft)}`,
     invalidate: ['vendor', 'vendors', 'purchases', 'reports'],
-    onSuccess: () => setPicked({}),
+    onSuccess: () => { setPicked({}); setPartAmt({}); },
   });
   const voidPay = useMutate(({ paymentId, reason }) => api.post(`/vendors/${id}/payments/${paymentId}/void`, { reason }), {
     success: 'Payment cancelled',
     invalidate: ['vendor', 'vendors', 'purchases', 'reports', 'cash'],
-    onSuccess: () => { setVoiding(null); setPicked({}); },
+    onSuccess: () => { setVoiding(null); setPicked({}); setPartAmt({}); },
   });
   // What cancelling this payment will undo, in plain words.
   const voidNote = (p) => {
@@ -56,14 +59,23 @@ export default function VendorDetailPage({ params }) {
   // Advance = money already paid to this vendor that is not tied to any bill (worked out by the server).
   const advance = Number(vendor.data?.advanceHeld || 0);
   const chosen = (open.data || []).filter((r) => picked[r.purchaseId]);
-  const chosenTotal = round2(chosen.reduce((s, r) => s + Number(r.outstanding), 0));
-  // Tick the oldest bills (whole bills only) that the advance can fully pay.
+  // Amount of advance to put on a ticked bill: what you typed (up to what it owes), else the whole bill.
+  const useAmt = (r) => { const t = Number(partAmt[r.purchaseId]); return t > 0 ? Math.min(t, Number(r.outstanding)) : Number(r.outstanding); };
+  const chosenTotal = round2(chosen.reduce((s, r) => s + useAmt(r), 0));
+  const overTyped = chosen.some((r) => Number(partAmt[r.purchaseId]) > Number(r.outstanding) + 0.001);
+  // Tick the oldest bills the advance can pay; the last one may be paid only in part.
   const autoPick = () => {
-    let left = advance; const next = {};
-    for (const r of open.data || []) { if (Number(r.outstanding) <= left + 0.001) { next[r.purchaseId] = true; left = round2(left - Number(r.outstanding)); } }
-    setPicked(next);
+    let left = advance; const next = {}; const parts = {};
+    for (const r of open.data || []) {
+      const owed = Number(r.outstanding); const take = Math.min(owed, left);
+      if (take <= 0.001) break;
+      next[r.purchaseId] = true;
+      if (take < owed - 0.001) parts[r.purchaseId] = String(round2(take));
+      left = round2(left - take);
+    }
+    setPicked(next); setPartAmt(parts);
   };
-  const canCover = (open.data || []).some((r) => Number(r.outstanding) <= advance + 0.001);
+  const canCover = advance > 0 && (open.data || []).length > 0;
   const del = useMutate(() => api.del(`/vendors/${id}`), { success: 'Vendor deleted', invalidate: ['vendors'], onSuccess: () => router.replace('/vendors') });
 
   if (vendor.isLoading) return <PageLoader />;
@@ -76,6 +88,8 @@ export default function VendorDetailPage({ params }) {
       <PageHeader title={v.name} subtitle={[v.contactPerson, v.phone, v.city, v.ntn && `NTN ${v.ntn}`, v.email].filter(Boolean).join(' · ')}
         actions={<>
           <StatusBadge value={v.isActive ? 'active' : 'inactive'} />
+          {v.overdueCount > 0 && <span className="rounded bg-danger-600 px-2 py-0.5 text-xs font-bold text-white">Overdue · {v.overdueCount} bill{v.overdueCount === 1 ? '' : 's'}</span>}
+          {v.overdueCount === 0 && v.dueSoonCount > 0 && <span className="rounded bg-danger-50 px-2 py-0.5 text-xs font-bold text-danger-600 ring-1 ring-danger-500/40">Due soon · {v.dueSoonCount} bill{v.dueSoonCount === 1 ? '' : 's'}</span>}
           {can('purchase.create') && <Button variant="outline" onClick={() => router.push(`/purchases/new?vendor=${id}`)}><ClipboardList className="h-4 w-4" />New purchase</Button>}
           {can('purchase_return.create') && <Button variant="outline" onClick={() => router.push(`/returns/purchases/new?vendor=${id}`)}><Undo2 className="h-4 w-4" />Return goods</Button>}
           {can('vendor_payment.create') && advance > 0 && v.unpaidBills > 0 && <Button variant="outline" onClick={() => setTab('open')}><Wallet className="h-4 w-4" />Use advance on bills</Button>}
@@ -126,14 +140,14 @@ export default function VendorDetailPage({ params }) {
           <div className="border-b border-line px-4 py-3 text-sm">
             <p className="text-ink-2">
               {advance > 0
-                ? <>You have <b className="text-ink">{fmtMoney(advance)}</b> of advance with this vendor. Tick bills and pay them from it. Your total owed will <b className="text-ink">not change</b>, because that money was already taken off when you paid it.</>
+                ? <>You have <b className="text-ink">{fmtMoney(advance)}</b> of advance with this vendor. Tick bills and pay them from it, in full or in part (type an amount in the “From advance” box). Your total owed will <b className="text-ink">not change</b>, because that money was already taken off when you paid it.</>
                 : <>No advance on hand. To pay these bills with new money, use “Pay vendor”.</>}
             </p>
             {can('vendor_payment.create') && advance > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Button variant="outline" disabled={!canCover} onClick={autoPick}>Tick oldest bills the advance can pay in full</Button>
-                <Button disabled={!chosen.length || chosenTotal > advance + 0.001} loading={clear.isPending}
-                  onClick={() => window.confirm(`Mark ${chosen.length} bill(s) paid using ${fmtMoney(chosenTotal)} of the ${fmtMoney(advance)} advance? Your total owed stays the same.`) && clear.mutate(chosen.map((r) => r.purchaseId))}>
+                <Button variant="outline" disabled={!canCover} onClick={autoPick}>Tick oldest bills the advance can pay</Button>
+                <Button disabled={!chosen.length || chosenTotal > advance + 0.001 || overTyped} loading={clear.isPending}
+                  onClick={() => window.confirm(`Pay ${fmtMoney(chosenTotal)} of ${chosen.length} bill(s) from the ${fmtMoney(advance)} advance? Bills you pay in part stay open for the rest. Your total owed stays the same.`) && clear.mutate(chosen.map((r) => ({ purchaseId: r.purchaseId, amount: round2(useAmt(r)) })))}>
                   Pay selected bills from advance
                 </Button>
                 {chosen.length > 0 && chosenTotal <= advance + 0.001 && <span className="text-ink-2">Selected {fmtMoney(chosenTotal)} · advance left after: <b className="text-ink">{fmtMoney(round2(advance - chosenTotal))}</b></span>}
@@ -141,7 +155,8 @@ export default function VendorDetailPage({ params }) {
             )}
           </div>
         )}
-        {tab === 'open' && advance > 0 && chosenTotal > advance + 0.001 && <p className="px-4 pt-2 text-xs font-semibold text-danger-500">Selected bills need {fmtMoney(chosenTotal)}, but the advance is only {fmtMoney(advance)}. Untick a bill, or use “Pay vendor” to pay the rest with new money.</p>}
+        {tab === 'open' && overTyped && <p className="px-4 pt-2 text-xs font-semibold text-danger-500">One amount is more than that bill owes.</p>}
+        {tab === 'open' && advance > 0 && chosenTotal > advance + 0.001 && <p className="px-4 pt-2 text-xs font-semibold text-danger-500">Selected bills need {fmtMoney(chosenTotal)}, but the advance is only {fmtMoney(advance)}. Untick a bill, lower an amount, or use “Pay vendor” to pay the rest with new money.</p>}
         {tab === 'open' && <DataTable loading={open.isLoading} rows={open.data} rowKey="purchaseId" onRowClick={(r) => can('purchase.view') && router.push(`/purchases/${r.purchaseId}`)}
           empty={<p className="p-8 text-center text-sm text-ink-2">No unpaid bills.</p>}
           columns={[
@@ -150,10 +165,16 @@ export default function VendorDetailPage({ params }) {
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => setPicked((p) => ({ ...p, [r.purchaseId]: e.target.checked }))} />
             ) },
+            ...(advance > 0 ? [{ key: 'useAdv', header: 'From advance', render: (r) => (picked[r.purchaseId] ? (
+              <input type="number" step="any" min="0" max={r.outstanding} placeholder={String(r.outstanding)} aria-label={`Advance to use on ${r.purchaseNo}`}
+                className="w-28 rounded border border-line px-2 py-1 text-sm" value={partAmt[r.purchaseId] || ''}
+                onClick={(e) => e.stopPropagation()} onChange={(e) => setPartAmt((p) => ({ ...p, [r.purchaseId]: e.target.value }))} />
+            ) : '') }] : []),
             { key: 'purchaseNo', header: 'Purchase' },
             { key: 'vendorInvoiceNo', header: 'Vendor invoice', render: (r) => r.vendorInvoiceNo || '—' },
             { key: 'purchaseDate', header: 'Date', render: (r) => fmtDate(r.purchaseDate) },
             { key: 'ageDays', header: 'Age', render: (r) => `${r.ageDays} days` },
+            { key: 'dueDate', header: 'Pay by', render: (r) => (r.dueDate ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.dueDate)}<DueBadge dueDate={r.dueDate} dueInDays={r.dueInDays} /></span> : '—') },
             { key: 'total', header: 'Total', align: 'right', render: (r) => fmtMoney(r.total) },
             { key: 'paidAmount', header: 'Paid', align: 'right', render: (r) => fmtMoney(r.paidAmount) },
             { key: 'returned', header: 'Returned', align: 'right', render: (r) => (r.returned ? fmtMoney(r.returned) : '—') },
@@ -179,6 +200,22 @@ export default function VendorDetailPage({ params }) {
               ? <Button variant="ghost" className="!py-1 text-danger-500" aria-label={`Cancel payment ${r.paymentNo}`} onClick={() => setVoiding(r)}><Ban className="h-4 w-4" />Cancel</Button>
               : null) }] : []),
           ]} />}
+        {tab === 'payments' && (
+          <div className="border-t border-line">
+            <h4 className="px-4 pt-3 text-sm font-bold">Paid from advance</h4>
+            <p className="px-4 pb-2 text-xs text-ink-2">Each time money you already held with this vendor was used on a bill. No new money moved, so these do not change your cash or total owed.</p>
+            <DataTable loading={uses.isLoading} rows={uses.data} rowKey="id"
+              empty={<p className="p-6 text-center text-sm text-ink-2">Advance has not been used on any bill yet.</p>}
+              columns={[
+                { key: 'usedOn', header: 'Date', render: (r) => fmtDate(r.usedOn) },
+                { key: 'purchaseNo', header: 'Bill' },
+                { key: 'sourcePaymentNo', header: 'From advance payment', render: (r) => `${r.sourcePaymentNo} (${fmtDate(r.sourcePaymentDate)})` },
+                { key: 'amount', header: 'Amount', align: 'right', render: (r) => <b>{fmtMoney(r.amount)}</b> },
+                { key: 'usedBy', header: 'By', render: (r) => r.usedBy || '—' },
+                { key: 'status', header: '', render: (r) => <StatusBadge value={r.status} /> },
+              ]} />
+          </div>
+        )}
         {tab === 'purchases' && (can('purchase.view') ? <DataTable loading={purchases.isLoading} rows={purchases.data?.items} onRowClick={(r) => router.push(`/purchases/${r.id}`)}
           empty={<p className="p-8 text-center text-sm text-ink-2">No purchases from this vendor.</p>}
           columns={[
@@ -204,7 +241,7 @@ export default function VendorDetailPage({ params }) {
         title={voiding ? `Cancel payment ${voiding.paymentNo}?` : 'Cancel payment?'} confirmLabel="Cancel payment"
         description={voidNote(voiding)} onConfirm={(reason) => voidPay.mutate({ paymentId: voiding.id, reason })} />
       <VendorForm open={edit} onClose={() => setEdit(false)} vendor={v} />
-      <PaymentDialog open={pay} onClose={() => setPay(false)} kind="vendor" partyId={id} balance={v.balance} />
+      <PaymentDialog open={pay} onClose={() => setPay(false)} kind="vendor" partyId={id} balance={v.balance} advance={advance} />
       <PaymentDialog open={receive} onClose={() => setReceive(false)} kind="vendor" partyId={id} balance={v.balance} reverse />
     </>
   );

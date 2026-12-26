@@ -16,14 +16,14 @@ function CustomersView() {
   const due = useSearchParams().get('due');
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
-  const [overdue, setOverdue] = useState(due === 'overdue' ? 'true' : '');
+  const [dueFilter, setDueFilter] = useState(due === 'overdue' || due === 'urgent' ? due : '');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
   const dq = useDebounced(q);
   const limit = 50;
   const list = useQuery({
-    queryKey: ['customers', { q: dq, type, overdue, page }],
-    queryFn: () => api.get('/customers', { q: dq, customerType: type, overdue: overdue || undefined, page, limit }),
+    queryKey: ['customers', { q: dq, type, dueFilter, page }],
+    queryFn: () => api.get('/customers', { q: dq, customerType: type, due: dueFilter || undefined, page, limit }),
     placeholderData: (p) => p,
   });
 
@@ -38,9 +38,10 @@ function CustomersView() {
             <option value="">All types</option>
             {['individual', 'shopkeeper', 'retailer', 'wholesaler'].map((t) => <option key={t} value={t}>{t}</option>)}
           </Select>
-          <Select className="!w-auto" value={overdue} onChange={(e) => { setOverdue(e.target.value); setPage(1); }}>
+          <Select className="!w-auto" value={dueFilter} onChange={(e) => { setDueFilter(e.target.value); setPage(1); }}>
             <option value="">Any due date</option>
-            <option value="true">Past due date</option>
+            <option value="urgent">Overdue or due soon</option>
+            <option value="overdue">Overdue only</option>
           </Select>
         </div>
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : (
@@ -49,7 +50,7 @@ function CustomersView() {
             columns={[
               { key: 'name', header: 'Customer', render: (r) => (
                 <div>
-                  <div className="flex items-center gap-2 font-semibold">{r.name}{r.overdueCount > 0 && <Badge tone="red">Past due</Badge>}</div>
+                  <div className="flex items-center gap-2 font-semibold">{r.name}{r.overdueCount > 0 && <span className="rounded bg-danger-600 px-2 py-0.5 text-xs font-bold text-white">Overdue · {r.overdueCount} invoice{r.overdueCount === 1 ? '' : 's'}</span>}{r.overdueCount === 0 && r.dueSoonCount > 0 && <span className="rounded bg-danger-50 px-2 py-0.5 text-xs font-bold text-danger-600 ring-1 ring-danger-500/40">Due soon · {r.dueSoonCount} invoice{r.dueSoonCount === 1 ? '' : 's'}</span>}</div>
                   {r.businessName && <div className="text-xs text-ink-3">{r.businessName}</div>}
                 </div>
               ) },

@@ -22,7 +22,7 @@ const SKIP = !TEST_DB || !/_test$/.test(TEST_DB);
 // Env must be set BEFORE requiring the app (env.js validates at require time).
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = TEST_DB || 'postgres://localhost/pos_test';
-process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'a'.repeat(64);
+process.env.JWT_ACCESS = process.env.JWT_ACCESS || 'a'.repeat(64);
 process.env.CORS_ORIGINS = '';
 
 const ADMIN_USER = 'admin';
@@ -63,8 +63,9 @@ describe(
       const hash = await argon2.hash(ADMIN_PASS);
       await pool.query(`INSERT INTO users (name, username, password_hash, role) VALUES ($1, $2, $3, 'admin')`, ['Admin', ADMIN_USER, hash]);
       await pool.query(`INSERT INTO user_security (user_id) SELECT id FROM users WHERE username = $1`, [ADMIN_USER]);
-      todayShop = (await pool.query(`SELECT fn_shop_date(now()) AS d`)).rows[0].d;
-      todayShop = todayShop instanceof Date ? todayShop.toISOString().slice(0, 10) : String(todayShop);
+      // Ask Postgres for the date as TEXT. Converting a JS Date with toISOString() shifts the day back by one
+      // in any timezone ahead of UTC (e.g. Pakistan), which made these tests query yesterday.
+      todayShop = (await pool.query(`SELECT to_char(fn_shop_date(now()), 'YYYY-MM-DD') AS d`)).rows[0].d;
       app = require('../src/app');
       server = app.listen(0);
       await new Promise((r) => server.once('listening', r));
@@ -214,6 +215,98 @@ describe(
       assert.equal(clear.status, 200, JSON.stringify(clear.body));
       d = await get();
       assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [-200, 200, 0]);
+    });
+
+    it('vendor: one payment can pay a bill part in cash and the rest from existing advance', async () => {
+      const v = await req('POST', '/vendors', { token: state.t, body: { name: 'Split Pay Vendor' } });
+      const vid = v.body.data.id;
+      const get = async () => (await req('GET', `/vendors/${vid}`, { token: state.t })).body.data;
+      const pur = await req('POST', '/purchases', { token: state.t, body: { vendorId: vid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 6, unitCost: 50 }] } }); // bill 300
+      const pid = pur.body.data.id;
+      await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 100, method: 'cash', notes: 'advance' } }); // advance 100, owed 200
+      let d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [200, 100, 300]);
+
+      // too much advance is refused
+      const bad = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 150, method: 'cash', allocations: [{ purchaseId: pid, amount: 150 }], advanceAllocations: [{ purchaseId: pid, amount: 150 }] } });
+      assert.equal(bad.status, 400);
+
+      // 200 new cash + 100 from advance = the 300 bill is fully paid
+      const ok = await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 200, method: 'cash', allocations: [{ purchaseId: pid, amount: 200 }], advanceAllocations: [{ purchaseId: pid, amount: 100 }] } });
+      assert.equal(ok.status, 201, JSON.stringify(ok.body));
+      assert.equal(ok.body.data.advanceUsed, 100);
+      d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [0, 0, 0]);
+    });
+
+    it('vendor: advance can pay part of a bill (advance only, no new cash)', async () => {
+      const v = await req('POST', '/vendors', { token: state.t, body: { name: 'Advance Partial Vendor' } });
+      const vid = v.body.data.id;
+      const get = async () => (await req('GET', `/vendors/${vid}`, { token: state.t })).body.data;
+      const pur = await req('POST', '/purchases', { token: state.t, body: { vendorId: vid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 6, unitCost: 50 }] } }); // bill 300
+      const pid = pur.body.data.id;
+      await req('POST', `/vendors/${vid}/payments`, { token: state.t, body: { amount: 200, method: 'cash', notes: 'advance' } }); // advance 200, owed 100
+      let d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [100, 200, 300]);
+
+      // more than the bill owes, or more than the advance, is refused
+      assert.equal((await req('POST', `/vendors/${vid}/clear-bills`, { token: state.t, body: { allocations: [{ purchaseId: pid, amount: 301 }] } })).status, 400);
+
+      // 80 of the advance goes to the bill: it stays open for 220, advance left 120, balance unchanged
+      const part = await req('POST', `/vendors/${vid}/clear-bills`, { token: state.t, body: { allocations: [{ purchaseId: pid, amount: 80 }] } });
+      assert.equal(part.status, 200, JSON.stringify(part.body));
+      assert.equal(part.body.data.advanceUsed, 80);
+      assert.equal(part.body.data.cleared.length, 0);
+      d = await get();
+      assert.deepEqual([d.balance, d.advanceHeld, d.unpaidBills], [100, 120, 220]);
+
+      // the use is on record: on the bill and in the vendor's list of advance uses
+      const uses = (await req('GET', `/vendors/${vid}/advance-uses`, { token: state.t })).body.data;
+      assert.equal(uses.length, 1);
+      assert.equal(uses[0].amount, 80);
+      assert.equal(uses[0].purchaseId, pid);
+      assert.equal(uses[0].status, 'active');
+      const bill = (await req('GET', `/purchases/${pid}`, { token: state.t })).body.data;
+      assert.equal(bill.payments.find((x) => x.advanceAmount > 0).advanceAmount, 80);
+
+      // advance left (120) is more than asked below, but the bill only owes 220: ask 130 -> refused (advance is 120)
+      assert.equal((await req('POST', `/vendors/${vid}/clear-bills`, { token: state.t, body: { allocations: [{ purchaseId: pid, amount: 130 }] } })).status, 400);
+
+      // old whole-bill call still works when the advance covers it: not here (220 > 120), so it is refused
+      assert.equal((await req('POST', `/vendors/${vid}/clear-bills`, { token: state.t, body: { purchaseIds: [pid] } })).status, 400);
+    });
+
+    it('vendor bill: due date is optional, shows days left, can be changed and removed', async () => {
+      const v = await req('POST', '/vendors', { token: state.t, body: { name: 'Due Date Vendor' } });
+      const vid = v.body.data.id;
+      const mk = (extra) => req('POST', '/purchases', { token: state.t, body: { vendorId: vid, items: [{ productId: state.productId, productUnitId: state.kgUnit, qty: 2, unitCost: 50 }], ...extra } });
+      const plus = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+      const none = await mk({});
+      assert.equal(none.status, 201, JSON.stringify(none.body));
+      assert.equal(none.body.data.dueDate, null);
+
+      const soon = await mk({ dueDate: plus(2) });
+      assert.equal(soon.status, 201, JSON.stringify(soon.body));
+      const got = await req('GET', `/purchases/${soon.body.data.id}`, { token: state.t });
+      assert.equal(got.body.data.dueDate, plus(2));
+      assert.equal(got.body.data.dueInDays, 2);
+
+      let vend = (await req('GET', `/vendors/${vid}`, { token: state.t })).body.data;
+      assert.equal(vend.dueSoonCount, 1);
+      assert.equal(vend.overdueCount, 0);
+
+      const before = await mk({ dueDate: plus(-1) });
+      assert.equal(before.status, 400); // before the bill date
+
+      const rem = await req('PATCH', `/purchases/${soon.body.data.id}`, { token: state.t, body: { dueDate: null } });
+      assert.equal(rem.status, 200, JSON.stringify(rem.body));
+      vend = (await req('GET', `/vendors/${vid}`, { token: state.t })).body.data;
+      assert.equal(vend.dueSoonCount, 0);
+
+      const rep = await req('GET', '/reports/due-reminders', { token: state.t });
+      assert.equal(rep.status, 200);
+      assert.ok(Array.isArray(rep.body.data.items));
     });
 
     it('database refuses allocations on a reverse-direction payment', async () => {

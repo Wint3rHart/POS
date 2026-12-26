@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import { NAV } from './nav';
 import { PageLoader } from '@/components/ui';
+import DueNotice from '@/components/common/DueNotice';
 
 function Sidebar({ onNavigate }) {
   const pathname = usePathname();
@@ -75,6 +76,7 @@ export default function AppShell({ children }) {
             </button>
           </div>
         </header>
+        <DueNotice />
         <main className="px-4 py-6 lg:px-8">{children}</main>
       </div>
     </div>

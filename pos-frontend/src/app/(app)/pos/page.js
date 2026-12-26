@@ -13,6 +13,11 @@ import ProductPicker from '@/components/common/ProductPicker';
 import PartyPicker from '@/components/common/PartyPicker';
 import Receipt from '@/components/sales/Receipt';
 
+// Discount warning levels (% of the original amount): notice above WARN, red warning above DANGER.
+const DISC_WARN = 10;
+const DISC_DANGER = 20;
+const discLevel = (pct) => (pct >= DISC_DANGER ? 'danger' : pct >= DISC_WARN ? 'warn' : null);
+
 const priceOf = (unit, saleType) => (saleType === 'wholesale' ? unit.wholesalePrice : unit.retailPrice);
 
 function PosScreen() {
@@ -54,8 +59,9 @@ function PosScreen() {
     setLines((ls) => ls.map((l) => { const u = l.units.find((x) => x.id === l.unitId); return { ...l, unitPrice: priceOf(u, t) }; }));
   };
 
-  const addProduct = (full) => {
-    const unit = full.units.find((u) => u.isDefault) || full.units[0];
+  // unitId is given when the item came from a barcode scan: that barcode belongs to one exact unit.
+  const addProduct = (full, unitId) => {
+    const unit = (unitId && full.units.find((u) => u.id === unitId)) || full.units.find((u) => u.isDefault) || full.units[0];
     setLines((ls) => {
       const existing = ls.find((l) => l.product.id === full.id && l.unitId === unit.id);
       if (existing) return ls.map((l) => (l === existing ? { ...l, qty: round4((Number(l.qty) || 0) + 1) } : l));
@@ -98,14 +104,15 @@ function PosScreen() {
         if (missing > 0 && round4(demand) <= l.stockBase) willOpen = Math.ceil(round4(missing / pk) - 1e-9);
       }
       if (!u.isSealedPack && l.product.baseUnit === 'piece' && qty > 0 && !Number.isInteger(round4(qty))) fraction = true;
-      return { l, u, lineGross, lineTotal: round2(lineGross - disc), qtyBase, short: round4(demand) > l.stockBase, below: price < listPrice, listPrice, packShort, fraction, willOpen, packAvail };
+      return { l, u, lineGross, disc, discPct: lineGross > 0 ? (disc / lineGross) * 100 : 0, lineTotal: round2(lineGross - disc), qtyBase, short: round4(demand) > l.stockBase, below: price < listPrice, listPrice, packShort, fraction, willOpen, packAvail };
     });
     const hd = Number(headerDiscount) || 0;
     const totalDiscount = round2(lineDisc + hd);
     const total = round2(gross - totalDiscount);
     const allowedPct = customer ? customer.defaultDiscountPct : 0;
     const allowedDisc = round2((gross * allowedPct) / 100);
-    return { rows, gross: round2(gross), hd, totalDiscount, total, allowedPct, allowedDisc, overDiscount: !canPrice && totalDiscount > allowedDisc };
+    const discPct = gross > 0 ? (totalDiscount / gross) * 100 : 0;
+    return { rows, discPct, gross: round2(gross), hd, totalDiscount, total, allowedPct, allowedDisc, overDiscount: !canPrice && totalDiscount > allowedDisc };
   }, [lines, headerDiscount, customer, saleType, canPrice]);
 
   const walkIn = !customer;
@@ -129,7 +136,6 @@ function PosScreen() {
     walkIn && Number(received) > 0 && Number(received) < calc.total && 'A customer who is not saved must pay in full. Choose a customer to put part on credit',
     overPaid && 'Amount received cannot be more than the bill total',
     overLimit && !canOverrideCredit && 'Customer would exceed their credit limit',
-    !walkIn && creditPart > 0 && !dueDate && 'A credit sale needs a due date',
     !walkIn && creditPart > 0 && dueDate && dueDate < today() && 'Due date cannot be before today',
   ].filter(Boolean);
 
@@ -165,7 +171,7 @@ function PosScreen() {
     <div className="grid gap-4 xl:grid-cols-[1fr_24rem]">
       {/* ── left: search + cart ── */}
       <div className="space-y-4">
-        <ProductPicker inputRef={searchRef} onPick={addProduct} placeholder="Scan barcode or search name / SKU  (press / to focus)" />
+        <ProductPicker inputRef={searchRef} onPick={(p) => addProduct(p)} onScan={addProduct} placeholder="Scan barcode or search name / SKU  (press / to focus)" />
 
         <Card>
           {!lines.length ? (
@@ -175,7 +181,7 @@ function PosScreen() {
               <table className="w-full min-w-[720px]">
                 <thead><tr><th className="th">Item</th><th className="th">Sell as</th><th className="th">How many</th><th className="th text-right">Price of ONE</th><th className="th text-right">Total</th><th className="th" /></tr></thead>
                 <tbody>
-                  {calc.rows.map(({ l, u, lineTotal, short, below, listPrice, qtyBase, packShort, fraction, willOpen, packAvail }) => (
+                  {calc.rows.map(({ l, u, lineGross, disc, discPct, lineTotal, short, below, listPrice, qtyBase, packShort, fraction, willOpen, packAvail }) => (
                     <tr key={l.key} className="align-top">
                       <td className="td"><div className="font-semibold">{l.product.name}</div>
                         {short && <div className="mt-0.5 flex items-center gap-1 text-xs font-semibold text-danger-500"><AlertTriangle className="h-3 w-3" />Only {fmtQty(l.stockBase)} {l.product.baseUnit} in stock (need {fmtQty(qtyBase)})</div>}
@@ -201,8 +207,20 @@ function PosScreen() {
                           </div>
                         )}
                       </td>
-                      <td className="td"><Input type="number" step="any" min="0" value={l.unitPrice} disabled={!canPrice} title={canPrice ? '' : 'Only managers can change the price'} onChange={(e) => patchLine(l.key, { unitPrice: e.target.value })} className="!w-28 !py-1.5 text-right" aria-label="Unit price" /></td>
-                      <td className="td text-right font-bold">{fmtNum(lineTotal)}</td>
+                      <td className="td">
+                        <Input type="number" step="any" min="0" value={l.unitPrice} disabled={!canPrice} title={canPrice ? '' : 'Only managers can change the price'} onChange={(e) => patchLine(l.key, { unitPrice: e.target.value })} className="!w-28 !py-1.5 text-right" aria-label="Unit price" />
+                        <div className="mt-1 flex items-center justify-end gap-1 text-xs text-ink-2">
+                          <span>Discount Rs</span>
+                          <Input type="number" step="any" min="0" placeholder="0" value={l.discount || ''} onChange={(e) => patchLine(l.key, { discount: e.target.value })} className={`!w-20 !py-1 text-right ${discLevel(discPct) === 'danger' ? '!border-danger-500' : ''}`} aria-label="Line discount" />
+                        </div>
+                        {disc > 0 && discLevel(discPct) === 'danger' && <div className="mt-1 flex items-center justify-end gap-1 rounded bg-danger-500 px-1.5 py-0.5 text-xs font-bold text-white"><AlertTriangle className="h-3 w-3" />Very high discount: {discPct.toFixed(1)}%</div>}
+                        {disc > 0 && discLevel(discPct) === 'warn' && <div className="mt-1 text-right text-xs font-semibold text-brass-600">High discount: {discPct.toFixed(1)}%</div>}
+                      </td>
+                      <td className="td text-right">
+                        {disc > 0 && <div className="text-xs text-ink-3 line-through" title="Actual price before discount">Actual {fmtNum(lineGross)}</div>}
+                        <div className="font-bold">{fmtNum(lineTotal)}</div>
+                        {disc > 0 && <div className="text-xs text-pine-600">Saves {fmtNum(disc)} ({discPct.toFixed(1)}%)</div>}
+                      </td>
                       <td className="td"><button aria-label="Remove item" className="text-danger-500" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><Trash2 className="h-4 w-4" /></button></td>
                     </tr>
                   ))}
@@ -240,8 +258,11 @@ function PosScreen() {
             <div className="flex justify-between"><dt className="text-ink-2">Items subtotal</dt><dd>{fmtNum(calc.gross)}</dd></div>
             <div className="flex items-center justify-between gap-3"><dt className="text-ink-2">Discount (whole bill)</dt>
               <dd><Input type="number" step="any" min="0" value={headerDiscount} onChange={(e) => setHeaderDiscount(e.target.value)} placeholder="0" className="!w-28 !py-1 text-right" aria-label="Bill discount" /></dd></div>
-            {calc.totalDiscount > 0 && <div className="flex justify-between text-ink-2"><dt>Total discount</dt><dd>−{fmtNum(calc.totalDiscount)}</dd></div>}
+            {calc.totalDiscount > 0 && <div className="flex justify-between text-ink-2"><dt>Total discount ({calc.discPct.toFixed(1)}%)</dt><dd>−{fmtNum(calc.totalDiscount)}</dd></div>}
+            {calc.totalDiscount > 0 && <div className="flex justify-between text-ink-3"><dt>Actual price (before discount)</dt><dd className="line-through">{fmtNum(calc.gross)}</dd></div>}
           </dl>
+          {discLevel(calc.discPct) === 'danger' && <div role="alert" className="mt-2 flex items-start gap-2 rounded-md bg-danger-500 p-2 text-sm font-bold text-white"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Warning: discount is {calc.discPct.toFixed(1)}% of the bill. Please double-check before selling.</div>}
+          {discLevel(calc.discPct) === 'warn' && <div className="mt-2 flex items-start gap-2 rounded-md border border-brass-600 p-2 text-xs font-semibold text-brass-600"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />Notice: discount is {calc.discPct.toFixed(1)}% of the bill.</div>}
           {!canPrice && <p className="mt-1 text-xs text-ink-3">Your discount allowance: {fmtMoney(calc.allowedDisc)} ({calc.allowedPct}%)</p>}
           <div className="mt-3 flex items-baseline justify-between border-t border-line pt-3"><span className="font-bold">Total</span><span className="text-3xl font-extrabold text-pine-800">{fmtMoney(calc.total)}</span></div>
         </Card>
@@ -260,7 +281,7 @@ function PosScreen() {
               {overLimit && <ShieldAlert className="mr-1 inline h-3.5 w-3.5" />}
               {fmtMoney(creditPart)} goes on credit. Balance becomes <b>{fmtMoney(balanceAfter)}</b>
               {overLimit && (canOverrideCredit ? ` (over the ${fmtMoney(customer.creditLimit)} limit; you can override)` : ` and exceeds the ${fmtMoney(customer.creditLimit)} limit`)}
-              <Field label="Must pay by" className="mt-2">
+              <Field label="Must pay by (optional)" className="mt-2" hint="Leave blank for no due date. You get a red notice when it is close or passed.">
                 <Input type="date" min={today()} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
               </Field>
             </div>

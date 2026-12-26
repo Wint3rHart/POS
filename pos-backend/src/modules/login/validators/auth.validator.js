@@ -58,7 +58,22 @@ const resetPasswordSchema = z.object({
   body: z.object({ newPassword: strongPassword }),
 });
 
+const createDeviceSchema = z.object({
+  body: z.object({
+    name: z.string().trim().min(2).max(50),
+    // short code printed in document numbers, e.g. L1 -> L1-S-00001
+    prefix: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{1,4}$/, '1 to 4 letters or numbers'),
+  }),
+});
+// The built-in server device id is not a standard v4 UUID, so accept any 8-4-4-4-12 hex id here.
+const deviceActiveSchema = z.object({
+  params: z.object({ id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'Invalid id') }),
+  body: z.object({ isActive: z.boolean() }),
+});
+
 module.exports = {
+  createDeviceSchema,
+  deviceActiveSchema,
   userIdParam,
   setActiveSchema,
   resetPasswordSchema,

@@ -23,6 +23,7 @@ function NewPurchase() {
   const [discount, setDiscount] = useState('');
   const [other, setOther] = useState('');
   const [notes, setNotes] = useState('');
+  const [dueDate, setDueDate] = useState(''); // optional: pay-by date for what stays unpaid
   const [payAmount, setPayAmount] = useState('');
   const [method, setMethod] = useState('cash');
   const [reference, setReference] = useState('');
@@ -30,12 +31,17 @@ function NewPurchase() {
 
   useEffect(() => { if (presetVendor) api.get(`/vendors/${presetVendor}`).then(setVendor).catch(() => {}); }, [presetVendor]);
 
-  const addProduct = (full) => {
+  // unitId is given when the item came from a barcode scan.
+  const addProduct = (full, unitId) => {
     // Stock usually arrives in bags / cartons, so start on the closed pack if the product has one.
-    const unit = full.units.find((u) => u.isSealedPack) || full.units.find((u) => u.isDefault) || full.units[0];
+    const unit = (unitId && full.units.find((u) => u.id === unitId)) || full.units.find((u) => u.isSealedPack) || full.units.find((u) => u.isDefault) || full.units[0];
     // Suggest the last batch's cost, converted to the unit being bought.
     const lastBase = full.batches?.length ? full.batches[full.batches.length - 1].unitCostBase : null;
-    setLines((ls) => [...ls, { key: api.newKey(), product: full, units: full.units, unitId: unit.id, qty: 1, unitCost: lastBase ? round2(lastBase * unit.factorToBase) : '', expiryDate: '' }]);
+    setLines((ls) => {
+      const same = unitId && ls.find((l) => l.product.id === full.id && l.unitId === unit.id);
+      if (same) return ls.map((l) => (l === same ? { ...l, qty: (Number(l.qty) || 0) + 1 } : l));
+      return [...ls, { key: api.newKey(), product: full, units: full.units, unitId: unit.id, qty: 1, unitCost: lastBase ? round2(lastBase * unit.factorToBase) : '', expiryDate: '' }];
+    });
   };
   const patch = (key, p) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
   // Cost is per unit bought: switching Kg -> Bag 50kg must rescale it, or a per-kg cost
@@ -56,6 +62,7 @@ function NewPurchase() {
   }, [lines, discount, other]);
 
   const paying = Number(payAmount) || 0;
+  const unpaid = Math.max(0, round2(calc.total - paying)); // what stays owed to the vendor
   const needsExpiry = lines.some((l) => l.product.trackExpiry);
   const blockers = [
     !vendor && 'Choose a vendor',
@@ -68,11 +75,12 @@ function NewPurchase() {
     lines.some((l) => l.product.trackExpiry && !l.expiryDate) && 'Type the expiry date on every line that has one (printed on the pack)',
     calc.total < 0 && 'Discount is larger than the bill',
     paying > calc.total && 'Payment is more than the bill total',
+    unpaid > 0 && dueDate && dueDate < date && 'The pay-by date cannot be before the bill date',
   ].filter(Boolean);
 
   const save = useMutate(() => api.post('/purchases', clean({
     vendorId: vendor.id, vendorInvoiceNo: invoiceNo.trim(), purchaseDate: date,
-    discount: Number(discount) || undefined, otherCharges: Number(other) || undefined, notes: notes.trim(),
+    discount: Number(discount) || undefined, otherCharges: Number(other) || undefined, notes: notes.trim(), dueDate: unpaid > 0 && dueDate ? dueDate : undefined,
     items: lines.map((l) => clean({ productId: l.product.id, productUnitId: l.unitId, qty: Number(l.qty), unitCost: round2(Number(l.unitCost)), expiryDate: l.expiryDate })),
     payment: paying > 0 ? clean({ amount: paying, method, reference: reference.trim(), paymentDate: date }) : undefined,
   }), { idempotencyKey: idemKey }), {
@@ -138,6 +146,11 @@ function NewPurchase() {
               {method !== 'cash' && <Field label="Reference" className="col-span-2"><Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} /></Field>}
             </div>
             {paying > 0 && <p className="mt-2 text-xs text-ink-2">{fmtMoney(Math.max(0, calc.total - paying))} stays owed to the vendor.</p>}
+            {unpaid > 0 && (
+              <Field label="Pay vendor by (optional)" className="mt-3" hint="Leave blank for no due date. You will get a red notice when it is close or passed.">
+                <Input type="date" min={date} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              </Field>
+            )}
             <Textarea className="mt-3" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Note (optional)" maxLength={500} />
             {blockers.length > 0 && lines.length > 0 && <ul className="mt-3 space-y-0.5 text-xs text-danger-500">{blockers.map((b) => <li key={b}>• {b}</li>)}</ul>}
             <Button className="mt-3 w-full !py-3" disabled={blockers.length > 0} loading={save.isPending} onClick={() => save.mutate()}>Save purchase</Button>

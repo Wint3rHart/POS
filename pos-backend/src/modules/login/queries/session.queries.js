@@ -18,7 +18,8 @@ const create = async ({ userId, tokenHash, expiresAt, ip, userAgent, deviceId },
 /** FOR UPDATE locks the row so two concurrent refreshes can't both succeed. */
 const findByHashForUpdate = async (tokenHash, client) => {
   const { rows } = await exec(client).query(
-    `SELECT * FROM user_sessions WHERE refresh_token_hash = $1 FOR UPDATE`,
+    `SELECT *, revoked_at > now() - interval '30 seconds' AS just_revoked
+       FROM user_sessions WHERE refresh_token_hash = $1 FOR UPDATE`,
     [tokenHash]
   );
   return rows[0] || null;

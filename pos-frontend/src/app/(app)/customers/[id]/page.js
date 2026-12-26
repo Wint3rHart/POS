@@ -11,6 +11,7 @@ import { cn, round2 } from '@/lib/utils';
 import { useMutate } from '@/hooks/useMutate';
 import { Badge, Button, Card, DataTable, ErrorState, Modal, PageHeader, PageLoader, PaymentRecordBadge, StatCard, StatusBadge } from '@/components/ui';
 import CustomerForm from '@/components/customers/CustomerForm';
+import DueBadge from '@/components/common/DueBadge';
 import PaymentDialog from '@/components/customers/PaymentDialog';
 
 const TABS = [['ledger', 'Ledger'], ['open', 'Unpaid invoices'], ['payments', 'Payments']];
@@ -64,7 +65,8 @@ export default function CustomerDetailPage({ params }) {
       <PageHeader title={c.name} subtitle={[c.businessName, c.phone, c.city].filter(Boolean).join(' · ')}
         actions={<>
           <Badge>{c.customerType}</Badge><StatusBadge value={c.isActive ? 'active' : 'inactive'} />
-          {pastDue && <Badge tone="red">Past due · {c.overdueCount} invoice{c.overdueCount === 1 ? '' : 's'}</Badge>}
+          {pastDue && <span className="rounded bg-danger-600 px-2 py-0.5 text-xs font-bold text-white">Overdue · {c.overdueCount} invoice{c.overdueCount === 1 ? '' : 's'}</span>}
+          {!pastDue && c.dueSoonCount > 0 && <span className="rounded bg-danger-50 px-2 py-0.5 text-xs font-bold text-danger-600 ring-1 ring-danger-500/40">Due soon · {c.dueSoonCount} invoice{c.dueSoonCount === 1 ? '' : 's'}</span>}
           <Button variant="outline" onClick={() => setPrinting(true)}><Printer className="h-4 w-4" />Statement</Button>
           {can('sale.create') && <Button variant="outline" onClick={() => router.push(`/pos?customer=${id}`)}><ShoppingCart className="h-4 w-4" />New sale</Button>}
           {can('customer_payment.create') && c.balance < 0 && <Button onClick={() => setPayBack(true)}><Undo2 className="h-4 w-4" />Pay customer</Button>}
@@ -124,9 +126,9 @@ export default function CustomerDetailPage({ params }) {
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setPicked((p) => ({ ...p, [r.id]: e.target.checked }))} />
                 ) },
-                { key: 'invoiceNo', header: 'Invoice', render: (r) => <span className="inline-flex items-center gap-2 font-semibold">{r.invoiceNo}{r.overdue && <Badge tone="red">Past due</Badge>}</span> },
+                { key: 'invoiceNo', header: 'Invoice', render: (r) => <span className="inline-flex items-center gap-2 font-semibold">{r.invoiceNo}</span> },
                 { key: 'saleDate', header: 'Date', render: (r) => fmtDate(r.saleDate) },
-                { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className={r.overdue ? 'font-bold text-danger-600' : ''}>{fmtDate(r.dueDate)}</span> : '—') },
+                { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.dueDate)}<DueBadge dueDate={r.dueDate} dueInDays={r.dueInDays} /></span> : '—') },
                 { key: 'ageDays', header: 'Age', render: (r) => `${r.ageDays} days` },
                 { key: 'total', header: 'Total', align: 'right', render: (r) => fmtMoney(r.total) },
                 { key: 'paidAmount', header: 'Paid', align: 'right', render: (r) => fmtMoney(r.paidAmount) },
@@ -186,7 +188,7 @@ export default function CustomerDetailPage({ params }) {
               <div className="font-bold">Still unpaid</div>
               {open.data.map((r) => (
                 <div key={r.id} className="flex justify-between text-xs">
-                  <span>{r.invoiceNo}{r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ''}{r.overdue ? ' · PAST DUE' : ''}</span>
+                  <span>{r.invoiceNo}{r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ''}{r.dueInDays !== null && r.dueInDays !== undefined && r.dueInDays < 0 ? ' · PAST DUE' : ''}</span>
                   <span>{fmtMoney(r.outstanding)}</span>
                 </div>
               ))}

@@ -33,5 +33,5 @@ Date filters: `sales` and `sale-returns` use timestamptz (`to` is sent as next d
 Stock is counted in one base unit (kg / litre / piece); every selling unit has a factor. Units ticked as a closed bag/carton
 are counted as unopened bags/cartons. The product page shows Total / Sealed / Loose, **Open a bag / carton** opens packs,
 opening stock is entered per unit, and the POS and purchase screens show the conversion and warn before a full bag/carton
-is sold without enough sealed packs. Requires backend v1.5.0 (migration `004_sealed_packs.sql`).
+is sold without enough sealed packs. Requires the latest backend (all migrations through `012`, plus the `/products/by-barcode/:code` scan endpoint).
 Step-by-step shop instructions: `docs/SHOPKEEPER_GUIDE.md`.

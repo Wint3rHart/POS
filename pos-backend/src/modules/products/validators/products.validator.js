@@ -44,12 +44,13 @@ const unitType = z.enum(['kg', 'litre', 'bag', 'carton', 'box', 'packet', 'tin',
 const unitBody = z.object({
   label: z.string().trim().min(1).max(60),
   unitType: unitType,
-  factorToBase: z.number().positive('factorToBase must be > 0'),
+  factorToBase: z.number().min(0.001, 'factorToBase must be at least 0.001'),
   // true = a physically sealed bag/carton/box. Omitted: bag, carton and box default to true when factor > 1.
   isSealedPack: z.boolean().optional(),
   barcode: z.string().trim().max(60).optional(),
   retailPrice: z.number().min(0).optional().default(0),
-  wholesalePrice: z.number().min(0).optional().default(0),
+  // empty or 0 = same as the retail price
+  wholesalePrice: z.number().min(0).optional(),
   isDefault: z.boolean().optional().default(false),
 });
 
@@ -64,6 +65,8 @@ const createProductSchema = z.object({
     reorderLevel: z.number().min(0).optional().default(0),
     isActive: z.boolean().optional().default(true),
     units: z.array(unitBody).max(50).optional(),
+  }).refine((b) => !b.units || b.units.filter((u) => u.isDefault).length <= 1, {
+    message: 'Only one unit can be the default', path: ['units'],
   }),
 });
 
@@ -94,7 +97,7 @@ const updateUnitSchema = z.object({
   body: z.object({
     label: z.string().trim().min(1).max(60).optional(),
     unitType: unitType.optional(),
-    factorToBase: z.number().positive().optional(),
+    factorToBase: z.number().min(0.001, 'factorToBase must be at least 0.001').optional(),
     isSealedPack: z.boolean().optional(),
     barcode: z.string().trim().max(60).optional().nullable(),
     retailPrice: z.number().min(0).optional(),
@@ -108,7 +111,7 @@ const openingStockSchema = z.object({
   params: z.object({ id: uuid }),
   body: z
     .object({
-      qty: z.number().positive('qty must be > 0 (opening stock is always an addition)'),
+      qty: z.number().min(0.001, 'qty must be at least 0.001 (opening stock is always an addition)'),
       // Preferred: say WHICH unit the quantity is in (e.g. 10 x "50 kg bag") and the cost of ONE such unit.
       productUnitId: uuid.optional(),
       unitCost: z.number().min(0).optional(),
@@ -120,6 +123,20 @@ const openingStockSchema = z.object({
     .refine((b) => (b.productUnitId ? b.unitCost !== undefined : b.unitCostBase !== undefined), {
       message: 'send productUnitId + unitCost (cost of one unit), or unitCostBase (cost per base unit)',
     }),
+});
+
+// Several opening-stock lines saved together: all or nothing.
+const bulkOpeningStockSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({
+    entries: z.array(z.object({
+      productUnitId: uuid,
+      qty: z.number().min(0.001, 'qty must be at least 0.001'),
+      unitCost: z.number().min(0),
+      expiryDate: dateStr.optional(),
+      note: z.string().trim().max(200).optional(),
+    })).min(1).max(100),
+  }),
 });
 
 // Number of decimals actually present (0.001 -> 3). Rejects values the NUMERIC(14,3) column would silently round.
@@ -140,6 +157,7 @@ const adjustStockSchema = z.object({
     .refine((b) => b.delta !== 0 || b.sealedDelta !== 0, {
       message: 'delta or sealedDelta must be non-zero (positive adds, negative removes)',
     })
+    .refine((b) => b.delta === 0 || Math.abs(b.delta) >= 0.001, { message: 'delta must be at least 0.001 (up or down)', path: ['delta'] })
     .refine((b) => decimals(b.delta) <= 3, { message: 'delta can have at most 3 decimal places', path: ['delta'] })
     .refine((b) => Math.abs(b.delta) <= 1e9, { message: 'delta is too large', path: ['delta'] })
     .refine((b) => b.kind === 'adjustment' || (b.delta <= 0 && b.sealedDelta <= 0), {
@@ -172,6 +190,11 @@ const openPackSchema = z.object({
   }),
 });
 
+const batchExpirySchema = z.object({
+  params: z.object({ id: uuid, batchId: uuid }),
+  body: z.object({ expiryDate: dateStr }),
+});
+
 // ── List query ───────────────────────────────────────────────────────────
 const listProductsSchema = z.object({
   query: z.object({
@@ -184,9 +207,18 @@ const listProductsSchema = z.object({
   }),
 });
 
+const deleteCategorySchema = z.object({
+  params: z.object({ id: uuid }),
+  query: z.object({
+    detach: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
+  }),
+});
+
+const barcodeParam = z.object({ params: z.object({ code: z.string().trim().min(1).max(100) }) });
 const idParam = z.object({ params: z.object({ id: uuid }) });
 
 module.exports = {
+  batchExpirySchema,
   createGroupSchema,
   updateGroupSchema,
   createCategorySchema,
@@ -196,10 +228,13 @@ module.exports = {
   createUnitSchema,
   updateUnitSchema,
   openingStockSchema,
+  bulkOpeningStockSchema,
+  deleteCategorySchema,
   adjustStockSchema,
   movementsSchema,
   openPackSchema,
   listProductsSchema,
   idParam,
+  barcodeParam,
   unitParams,
 };

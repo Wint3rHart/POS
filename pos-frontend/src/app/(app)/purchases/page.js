@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/auth';
 import { daysAgo, fmtDate, fmtMoney, today } from '@/lib/format';
 import { Button, Card, DataTable, DateRange, EmptyState, ErrorState, PageHeader, Pagination, Select, StatusBadge } from '@/components/ui';
 import PartyPicker from '@/components/common/PartyPicker';
+import DueBadge from '@/components/common/DueBadge';
 
 export default function PurchasesPage() {
   const { can } = useAuth();
@@ -42,6 +43,7 @@ export default function PurchasesPage() {
               { key: 'purchaseDate', header: 'Date', render: (r) => fmtDate(r.purchaseDate) },
               { key: 'vendorName', header: 'Vendor' },
               { key: 'vendorInvoiceNo', header: 'Vendor invoice', render: (r) => r.vendorInvoiceNo || '—' },
+              { key: 'dueDate', header: 'Pay by', render: (r) => (r.dueDate ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.dueDate)}<DueBadge dueDate={r.dueDate} dueInDays={r.dueInDays} open={r.isOpen} /></span> : '—') },
               { key: 'total', header: 'Total', align: 'right', render: (r) => fmtMoney(r.total) },
               { key: 'paidAmount', header: 'Paid', align: 'right', render: (r) => fmtMoney(r.paidAmount) },
               { key: 'paymentStatus', header: 'Payment', render: (r) => <StatusBadge value={r.paymentStatus} /> },

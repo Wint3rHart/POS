@@ -50,7 +50,7 @@ export default function UnitDialog({ open, onClose, productId, baseUnit = 'piece
         </label>
         <Field label="Selling price (retail)" hint={`Price of ONE ${label || 'of these'} for walk-in customers`}><Input type="number" step="any" min="0" {...register('retailPrice')} /></Field>
         <Field label="Selling price (wholesale)" hint={`Price of ONE ${label || 'of these'} for shopkeepers / bulk buyers`}><Input type="number" step="any" min="0" {...register('wholesalePrice')} /></Field>
-        <Field label="Barcode (optional)" hint="Scan the pack’s barcode so it can be sold by scanning"><Input {...register('barcode')} /></Field>
+        <Field label="Barcode (optional)" hint="Scan the pack’s barcode so it can be sold by scanning"><Input {...register('barcode')} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} /></Field>
         <label className="flex items-end gap-2 pb-2 text-sm"><input type="checkbox" {...register('isDefault')} />Show this first at the counter</label>
       </div>
     </Modal>

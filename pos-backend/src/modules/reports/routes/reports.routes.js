@@ -20,6 +20,8 @@ router.get('/expiring', authenticate, requirePermission('report.view'), controll
 router.get('/customer-aging', authenticate, requirePermission('report.view'), controller.customerAging);
 router.get('/open-sales', authenticate, requirePermission('report.view'), controller.openSales);
 router.get('/open-purchases', authenticate, requirePermission('report.view'), controller.openPurchases);
+router.get('/vendor-payables', authenticate, requirePermission('report.view'), controller.vendorPayables);
+router.get('/due-reminders', authenticate, requirePermission('report.view'), controller.dueReminders);
 router.get('/customer-over-limit', authenticate, requirePermission('report.view'), controller.customerOverLimit);
 router.get('/stock-reconciliation', authenticate, requirePermission('report.view'), controller.stockReconciliation);
 router.get('/negative-stock', authenticate, requirePermission('report.view'), controller.negativeStock);

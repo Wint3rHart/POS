@@ -22,7 +22,7 @@ const SKIP = !TEST_DB || !/_test$/.test(TEST_DB);
 // Env must be set BEFORE requiring the app (env.js validates at require time).
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = TEST_DB || 'postgres://localhost/pos_test';
-process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'a'.repeat(64);
+process.env.JWT_ACCESS = process.env.JWT_ACCESS || 'a'.repeat(64);
 process.env.CORS_ORIGINS = '';
 
 const ADMIN_USER = 'admin';
@@ -68,8 +68,9 @@ describe(
       );
       await pool.query(`INSERT INTO user_security (user_id) SELECT id FROM users WHERE username = $1`, [ADMIN_USER]);
 
-      todayShop = (await pool.query(`SELECT fn_shop_date(now()) AS d`)).rows[0].d; // DATE, may be a JS Date
-      todayShop = todayShop instanceof Date ? todayShop.toISOString().slice(0, 10) : String(todayShop);
+      // Ask Postgres for the date as TEXT. Converting a JS Date with toISOString() shifts the day back by one
+      // in any timezone ahead of UTC (e.g. Pakistan), which made these tests query yesterday.
+      todayShop = (await pool.query(`SELECT to_char(fn_shop_date(now()), 'YYYY-MM-DD') AS d`)).rows[0].d;
 
       app = require('../src/app');
       server = app.listen(0);
@@ -668,10 +669,12 @@ describe(
       assert.equal((await req('GET', '/auth/users', { token: state.cashierToken })).status, 403);
     });
 
-    it('locked and unknown accounts get the same 401 (no username enumeration)', async () => {
+    it('wrong password and unknown user get the same 401; an old lock is ignored', async () => {
       await req('POST', '/auth/register', { token: state.adminToken, body: { fullName: 'Lock Me', username: 'lockme', password: 'Lock@12345', role: 'cashier' } });
       await pool.query(`UPDATE user_security SET locked_until = now() + interval '10 minutes' WHERE user_id = (SELECT id FROM users WHERE username='lockme')`);
-      const a = await req('POST', '/auth/login', { body: { username: 'lockme', password: 'Lock@12345' } });
+      const ok = await req('POST', '/auth/login', { body: { username: 'lockme', password: 'Lock@12345' } });
+      assert.equal(ok.status, 200); // account lockout is switched off for now
+      const a = await req('POST', '/auth/login', { body: { username: 'lockme', password: 'Wrong@12345' } });
       const b = await req('POST', '/auth/login', { body: { username: 'nobody-here', password: 'Whatever@123' } });
       assert.equal(a.status, 401);
       assert.equal(b.status, 401);

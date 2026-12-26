@@ -6,6 +6,8 @@
 const db = require('../../../config/db');
 const { query } = db;
 
+const { DUE_SOON_DAYS } = require('../../../utils/due');
+
 const dailySales = async ({ from, to }) => {
   const where = [];
   const params = [];
@@ -195,12 +197,60 @@ const customerAging = async () => {
 };
 
 const openSales = async () => {
-  const { rows } = await query(`SELECT * FROM v_open_sales ORDER BY age_days DESC`);
+  const { rows } = await query(
+    `SELECT x.*, s.due_date, (s.due_date - fn_shop_date(now())) AS due_in_days
+       FROM v_open_sales x JOIN sales s ON s.id = x.sale_id ORDER BY x.age_days DESC`);
   return rows;
 };
 
 const openPurchases = async () => {
-  const { rows } = await query(`SELECT * FROM v_open_purchases ORDER BY age_days DESC`);
+  const { rows } = await query(
+    `SELECT x.*, p.due_date, (p.due_date - fn_shop_date(now())) AS due_in_days
+       FROM v_open_purchases x JOIN purchases p ON p.id = x.purchase_id ORDER BY x.age_days DESC`);
+  return rows;
+};
+
+// Vendors we owe money to (balance > 0), with how much of it is past its due date.
+const vendorPayables = async () => {
+  const { rows } = await query(
+    `SELECT b.vendor_id, v.name, v.phone, b.balance,
+            COALESCE(o.bills, 0)::int AS bills,
+            COALESCE(o.overdue_bills, 0)::int AS overdue_bills,
+            COALESCE(o.overdue_amount, 0)::numeric(14,2) AS overdue_amount,
+            COALESCE(o.soon_bills, 0)::int AS soon_bills,
+            o.next_due
+       FROM v_vendor_balances b
+       JOIN vendors v ON v.id = b.vendor_id AND v.deleted_at IS NULL
+       LEFT JOIN (
+         SELECT x.vendor_id, COUNT(*) AS bills,
+                COUNT(*) FILTER (WHERE p.due_date < t.d) AS overdue_bills,
+                SUM(x.outstanding) FILTER (WHERE p.due_date < t.d) AS overdue_amount,
+                COUNT(*) FILTER (WHERE p.due_date >= t.d AND p.due_date <= t.d + ${DUE_SOON_DAYS}) AS soon_bills,
+                MIN(p.due_date) AS next_due
+           FROM (SELECT fn_shop_date(now()) AS d) t, v_open_purchases x JOIN purchases p ON p.id = x.purchase_id
+          GROUP BY x.vendor_id) o ON o.vendor_id = b.vendor_id
+      WHERE b.balance > 0
+      ORDER BY COALESCE(o.overdue_amount, 0) DESC, b.balance DESC, v.name`
+  );
+  return rows;
+};
+
+// Open invoices and bills that are past due or fall due within DUE_SOON_DAYS, most urgent first.
+const dueReminders = async () => {
+  const { rows } = await query(
+    `SELECT * FROM (
+       SELECT 'customer'::text AS kind, x.customer_id AS party_id, x.customer_name AS party_name,
+              x.sale_id AS doc_id, x.invoice_no AS doc_no, s.due_date, x.outstanding,
+              (s.due_date - fn_shop_date(now())) AS days
+         FROM v_open_sales x JOIN sales s ON s.id = x.sale_id
+        WHERE s.due_date IS NOT NULL AND s.due_date <= fn_shop_date(now()) + ${DUE_SOON_DAYS}
+       UNION ALL
+       SELECT 'vendor', x.vendor_id, x.vendor_name, x.purchase_id, x.purchase_no, p.due_date, x.outstanding,
+              (p.due_date - fn_shop_date(now()))
+         FROM v_open_purchases x JOIN purchases p ON p.id = x.purchase_id
+        WHERE p.due_date IS NOT NULL AND p.due_date <= fn_shop_date(now()) + ${DUE_SOON_DAYS}
+     ) u ORDER BY u.days, u.outstanding DESC`
+  );
   return rows;
 };
 
@@ -231,6 +281,12 @@ const dashboardSales = async () => {
        (SELECT COALESCE(SUM(outstanding),0)::numeric(14,2) FROM v_open_purchases) AS payables,
        (SELECT COUNT(*)::int FROM v_low_stock) AS low_stock_count,
        (SELECT COUNT(*)::int FROM v_expiring_stock) AS expiring_count,
+       (SELECT COUNT(DISTINCT p.vendor_id)::int FROM v_open_purchases x JOIN purchases p ON p.id = x.purchase_id
+         WHERE p.due_date IS NOT NULL AND p.due_date < fn_shop_date(now())) AS overdue_vendors,
+       (SELECT COUNT(DISTINCT p.vendor_id)::int FROM v_open_purchases x JOIN purchases p ON p.id = x.purchase_id
+         WHERE p.due_date >= fn_shop_date(now()) AND p.due_date <= fn_shop_date(now()) + ${DUE_SOON_DAYS}) AS due_soon_vendors,
+       (SELECT COUNT(DISTINCT x.customer_id)::int FROM v_open_sales x JOIN sales s ON s.id = x.sale_id
+         WHERE s.due_date >= fn_shop_date(now()) AND s.due_date <= fn_shop_date(now()) + ${DUE_SOON_DAYS}) AS due_soon_customers,
        (SELECT COUNT(DISTINCT s.customer_id)::int FROM sales s
          WHERE s.status = 'active' AND s.deleted_at IS NULL AND s.customer_id IS NOT NULL
            AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
@@ -245,5 +301,5 @@ module.exports = {
   profitLossTotals, expensesByCategory, stockLosses, stockByCategory,
   productStock, lowStock, expiringStock,
   customerAging, openSales, openPurchases, customerOverLimit,
-  stockReconciliation, negativeStock, dashboardSales,
+  stockReconciliation, negativeStock, dashboardSales, vendorPayables, dueReminders,
 };

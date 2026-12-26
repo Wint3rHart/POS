@@ -1,10 +1,10 @@
 /** Shop details printed at the top/bottom of every receipt. Edit these to match your shop. */
 export const SHOP = {
-  nameUrdu: 'میاں برادرز',
-  nameEnglish: 'Mian Brothers',
-  addressUrdu: 'چونگی امر سدھو ہوٹل بندیاں والا',
-  phones: ['0303-0002872', '0307-8895715', '0323-8604698'],
-  tagline: '',                                   // e.g. 'ایم علی سٹور' (second line under the address)
+  nameUrdu: 'ظفر ٹریڈرز',
+  nameEnglish: 'Zafar Traders',
+  addressUrdu: 'نادر آباد گلی نمبر 1 بالمقابل رائل پیلس بیدیاں روڈ لاہور کینٹ',
+  phones: ['0308-7111164', '0309-7111164'],
+  tagline: '',                                   // e.g. a second line under the address
   thanksUrdu: 'آپ کی تشریف آوری کا شکریہ',
   footerNote: '',                                // e.g. 'Software: 0300-0000000'
 };

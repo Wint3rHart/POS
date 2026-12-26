@@ -5,13 +5,26 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { fmtQty } from '@/lib/format';
 import { useDebounced } from '@/hooks/useDebounced';
+import { useScanner } from '@/hooks/useScanner';
 import { Input, Spinner } from '@/components/ui';
 import GroupCategoryFilter from '@/components/products/GroupCategoryFilter';
 
 const LIMIT = 8;
 
 /** Browse products (already listed) and hand back the full record. Search narrows the list. */
-export default function ProductPicker({ onPick, placeholder = 'Search name, SKU or barcode', inputRef }) {
+// Short beep so the cashier hears a scan without looking at the screen.
+function beep(ok) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx(); const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.frequency.value = ok ? 1000 : 220; o.type = ok ? 'sine' : 'square'; g.gain.value = 0.08;
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + (ok ? 0.08 : 0.3));
+    o.onended = () => ctx.close();
+  } catch { /* sound is optional */ }
+}
+
+export default function ProductPicker({ onPick, onScan, placeholder = 'Search name, SKU or barcode', inputRef }) {
   const [term, setTerm] = useState('');
   const [groupId, setGroupId] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -39,8 +52,43 @@ export default function ProductPicker({ onPick, placeholder = 'Search name, SKU 
   const total = res.data?.total || 0;
   const pages = Math.max(1, Math.ceil(total / LIMIT));
 
-  const onKeyDown = (e) => {
-    if (e.key === 'Enter' && items.length) { e.preventDefault(); pick(items[0]); }
+  // Exact barcode first, so the right product AND the right unit (bag / carton / piece) is added.
+  // Returns false only when no product has this barcode.
+  const addByBarcode = async (code) => {
+    try {
+      const hit = await api.get(`/products/by-barcode/${encodeURIComponent(code)}`);
+      qc.setQueryData(['product', hit.product.id], hit.product);
+      if (!hit.product.units.length) { beep(false); toast.error(`${hit.product.name} has no unit yet.`); return true; }
+      beep(true); (onScan || onPick)(hit.product, hit.unitId); return true;
+    } catch (err) {
+      if ((err.status && err.status !== 404) || /inactive/i.test(err.message || '')) { beep(false); toast.error(err.message); return true; }
+      return false;
+    }
+  };
+
+  const notFound = (code) => { beep(false); setTerm((t) => t || code); toast.error(`No product found for \"${code}\"`); };
+
+  // Scanner: works wherever the cursor is. It never guesses from the list.
+  useScanner(async (code) => {
+    if (!(await addByBarcode(code))) notFound(code);
+  });
+
+  // Enter pressed by hand in the search box: a typed barcode, otherwise the first search result.
+  // The box is cleared at once (before waiting for the server) so the next entry never gets glued onto this one.
+  const onKeyDown = async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = term.trim();
+    if (!code) return;
+    setTerm('');
+    if (await addByBarcode(code)) return;
+    if (/^\d{4,}$/.test(code)) return notFound(code); // looks like a barcode: do not pick a near match
+    try {
+      // ask again for exactly what was typed; the list on screen may still be catching up
+      const found = await api.get('/products', { q: code, groupId, categoryId, isActive: 'true', page: 1, limit: 1 });
+      if (!found.items.length) return notFound(code);
+      setTerm(code); pick(found.items[0]);
+    } catch (err) { beep(false); toast.error(err.message); }
   };
 
   return (

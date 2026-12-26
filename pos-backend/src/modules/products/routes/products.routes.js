@@ -11,6 +11,9 @@ const v = require('../validators/products.validator');
 router.get('/stock/low', authenticate, requirePermission('stock.view'), controller.lowStock);
 router.get('/stock/expiring', authenticate, requirePermission('stock.view'), controller.expiringStock);
 
+// Exact barcode lookup (scanner). Must come before /:id.
+router.get('/by-barcode/:code', authenticate, requirePermission('product.view'), validate(v.barcodeParam), controller.getByBarcode);
+
 // Products
 router.get('/', authenticate, requirePermission('product.view'), validate(v.listProductsSchema), controller.listProducts);
 router.post('/', authenticate, requirePermission('product.manage'), validate(v.createProductSchema), controller.createProduct);
@@ -27,8 +30,10 @@ router.delete('/:id/units/:unitId', authenticate, requirePermission('product.man
 // Stock of a product
 router.get('/:id/stock', authenticate, requirePermission('stock.view'), validate(v.idParam), controller.getProductStock);
 router.get('/:id/stock/movements', authenticate, requirePermission('stock.view'), validate(v.movementsSchema), controller.stockMovements);
+router.post('/:id/stock/opening/bulk', authenticate, requirePermission('stock.adjust'), validate(v.bulkOpeningStockSchema), controller.openingStockBulk);
 router.post('/:id/stock/opening', authenticate, requirePermission('stock.adjust'), validate(v.openingStockSchema), controller.openingStock);
 router.post('/:id/stock/open-pack', authenticate, requirePermission('stock.adjust'), validate(v.openPackSchema), controller.openPack);
+router.patch('/:id/stock/batches/:batchId/expiry', authenticate, requirePermission('stock.adjust'), validate(v.batchExpirySchema), controller.setBatchExpiry);
 router.post('/:id/stock/adjust', authenticate, requirePermission('stock.adjust'), validate(v.adjustStockSchema), controller.adjustStock);
 
 module.exports = router;

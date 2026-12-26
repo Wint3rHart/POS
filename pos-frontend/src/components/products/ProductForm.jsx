@@ -25,7 +25,7 @@ const PACK = {
 const SINGLE = { kg: { label: 'kg', unitType: 'kg' }, litre: { label: 'Litre', unitType: 'litre' } };
 
 const fresh = { name: '', nameLocal: '', sku: '', categoryId: '', baseUnit: 'kg', trackExpiry: false, reorderLevel: 0, isActive: true,
-  singleName: 'Piece', singleRetail: '', singleWholesale: '', hasPack: false, packName: '', packQty: '', packRetail: '', packWholesale: '' };
+  singleName: 'Piece', singleRetail: '', singleWholesale: '', singleBarcode: '', packBarcode: '', hasPack: false, packName: '', packQty: '', packRetail: '', packWholesale: '' };
 
 /** Create (product omitted) or edit (product passed) a product. A new product asks 3-4 simple questions. */
 export default function ProductForm({ open, onClose, product, onSaved }) {
@@ -49,12 +49,15 @@ export default function ProductForm({ open, onClose, product, onSaved }) {
       : fresh);
   }, [open, editing, product, reset]);
 
+  // the scanner ends with Enter: it must not do anything else here
+  const noEnter = (e) => { if (e.key === 'Enter') e.preventDefault(); };
+
   const buildUnits = (v) => {
     const s = SINGLE[v.baseUnit] || { label: (v.singleName || 'Piece').trim(), unitType: 'piece' };
-    const list = [{ label: s.label, unitType: s.unitType, factorToBase: 1, isDefault: true, isSealedPack: false,
+    const list = [{ label: s.label, unitType: s.unitType, factorToBase: 1, isDefault: true, isSealedPack: false, barcode: v.singleBarcode?.trim() || undefined,
       retailPrice: Number(v.singleRetail) || 0, wholesalePrice: Number(v.singleWholesale) || 0 }];
     if (v.hasPack) {
-      list.push({ label: v.packName.trim(), unitType: PACK[v.baseUnit].type, factorToBase: Number(v.packQty), isDefault: false, isSealedPack: true,
+      list.push({ label: v.packName.trim(), unitType: PACK[v.baseUnit].type, factorToBase: Number(v.packQty), isDefault: false, isSealedPack: true, barcode: v.packBarcode?.trim() || undefined,
         retailPrice: Number(v.packRetail) || 0, wholesalePrice: Number(v.packWholesale) || 0 });
     }
     return list;
@@ -72,7 +75,7 @@ export default function ProductForm({ open, onClose, product, onSaved }) {
           units: buildUnits(v),
         })),
     { success: editing ? 'Product updated' : 'Product created', invalidate: ['products'], onSuccess: (p) => {
-      if (again.current) { again.current = false; const v = getValues(); reset({ ...v, name: '', singleRetail: '', singleWholesale: '', packRetail: '', packWholesale: '' }); return; }
+      if (again.current) { again.current = false; const v = getValues(); reset({ ...v, name: '', singleRetail: '', singleWholesale: '', packRetail: '', packWholesale: '', singleBarcode: '', packBarcode: '' }); return; }
       onClose(); onSaved?.(p);
     } }
   );
@@ -97,6 +100,7 @@ export default function ProductForm({ open, onClose, product, onSaved }) {
               {base === 'piece' && <Field label="What do you call one?" hint="Bottle, Pouch, Packet…"><Input {...register('singleName', { required: true })} /></Field>}
               <Field label="Selling price" hint={`For 1 ${oneName}`}><Input type="number" step="any" min="0" {...register('singleRetail')} /></Field>
               <Field label="Wholesale price (optional)" hint="For shopkeepers"><Input type="number" step="any" min="0" {...register('singleWholesale')} /></Field>
+              <Field label="Barcode (optional)" hint={`Click here and scan one ${oneName}`}><Input {...register('singleBarcode')} onKeyDown={noEnter} /></Field>
             </div>
             {base !== 'piece' && <p className="mt-2 text-xs text-ink-3">Customers can buy any amount (0.5 kg, 2.5 kg…). The shop works out the price. Or type Rs 400 and it works out the {one}.</p>}
           </div>
@@ -110,6 +114,7 @@ export default function ProductForm({ open, onClose, product, onSaved }) {
                 <Field label={`How many ${w} inside ONE?`} error={errors.packQty && 'Must be more than 1'}><Input type="number" step="any" error={errors.packQty} {...register('packQty', { validate: (x, f) => !f.hasPack || Number(x) > 1 })} /></Field>
                 <Field label="Selling price of ONE" hint="Whole pack"><Input type="number" step="any" min="0" {...register('packRetail')} /></Field>
                 <Field label="Wholesale price (optional)"><Input type="number" step="any" min="0" {...register('packWholesale')} /></Field>
+                <Field label="Barcode on the pack (optional)" hint="Click here and scan the whole pack"><Input {...register('packBarcode')} onKeyDown={noEnter} /></Field>
                 <p className="rounded bg-pine-50 px-3 py-2 text-xs text-pine-800 sm:col-span-2">
                   <b>1 {packName || 'pack'} = {fmtQty(Number(packQty) || 0)} {w}.</b> The shop keeps count of closed ones and opened ones for you.
                   When a customer buys by {one} and the loose stock is finished, it opens a closed one by itself. A closed one is only ever sold whole.

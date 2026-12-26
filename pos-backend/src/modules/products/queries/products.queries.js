@@ -66,7 +66,8 @@ const softDeleteGroup = async (id, client) => {
 // ── Categories ───────────────────────────────────────────────────────────
 const listCategories = async () => {
   const { rows } = await query(
-    `SELECT c.id, c.name, g.id AS group_id, g.name AS group_name, c.created_at
+    `SELECT c.id, c.name, g.id AS group_id, g.name AS group_name, c.created_at,
+            (SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id AND p.deleted_at IS NULL) AS product_count
        FROM categories c
        LEFT JOIN category_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
       WHERE c.deleted_at IS NULL
@@ -99,6 +100,34 @@ const updateCategory = async (id, patch, client) => {
   return rows[0] || null;
 };
 
+const findCategory = async (id, client) => {
+  const { rows } = await exec(client).query(`SELECT id FROM categories WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  return rows[0] || null;
+};
+
+// Deliveries still on the shelf that have no expiry date.
+const countUndatedBatches = async (productId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COUNT(*)::int AS n FROM stock_batches WHERE product_id = $1 AND deleted_at IS NULL AND expiry_date IS NULL AND qty_remaining > 0`, [productId]);
+  return rows[0].n;
+};
+
+const setBatchExpiry = async (batchId, expiryDate, client) => {
+  await exec(client).query(`UPDATE stock_batches SET expiry_date = $2 WHERE id = $1`, [batchId, expiryDate]);
+};
+
+const countCategoryProducts = async (id, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COUNT(*)::int AS n FROM products WHERE category_id = $1 AND deleted_at IS NULL`, [id]);
+  return rows[0].n;
+};
+
+const detachCategoryProducts = async (id, client) => {
+  const { rowCount } = await exec(client).query(
+    `UPDATE products SET category_id = NULL, updated_at = now() WHERE category_id = $1 AND deleted_at IS NULL`, [id]);
+  return rowCount;
+};
+
 const softDeleteCategory = async (id, client) => {
   const { rowCount } = await exec(client).query(
     `UPDATE categories SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`,
@@ -112,7 +141,7 @@ const listProducts = async ({ q, categoryId, groupId, isActive, limit, offset })
   const where = [`p.deleted_at IS NULL`];
   const params = [];
   if (q) {
-    params.push(`%${q}%`);
+    params.push(`%${String(q).replace(/[\\%_]/g, '\\$&')}%`); // % and _ are searched literally
     const i = params.length;
     where.push(
       `(p.name ILIKE $${i} OR p.sku ILIKE $${i} OR p.name_local ILIKE $${i}
@@ -155,8 +184,8 @@ const listProducts = async ({ q, categoryId, groupId, isActive, limit, offset })
   return { rows, total: c[0].total };
 };
 
-const findProductById = async (id) => {
-  const { rows } = await query(
+const findProductById = async (id, client) => {
+  const { rows } = await exec(client).query(
     `SELECT p.*, c.name AS category_name
        FROM products p
        LEFT JOIN categories c ON c.id = p.category_id AND c.deleted_at IS NULL
@@ -166,8 +195,22 @@ const findProductById = async (id) => {
   return rows[0] || null;
 };
 
-const getProductUnits = async (productId) => {
-  const { rows } = await query(
+// Exact match. Inactive products are returned too (flagged) so the cashier gets a clear message.
+const findUnitByBarcode = async (code, excludeUnitId = null, client = null) => {
+  const run = client ? (t, p) => client.query(t, p) : query;
+  const { rows } = await run(
+    `SELECT u.id, u.product_id, u.label, p.name AS product_name, p.is_active
+       FROM product_units u
+       JOIN products p ON p.id = u.product_id AND p.deleted_at IS NULL
+      WHERE u.barcode = $1 AND u.deleted_at IS NULL AND ($2::uuid IS NULL OR u.id <> $2)
+      LIMIT 1`,
+    [code, excludeUnitId]
+  );
+  return rows[0] || null;
+};
+
+const getProductUnits = async (productId, client) => {
+  const { rows } = await exec(client).query(
     `SELECT id, product_id, label, unit_type, factor_to_base, barcode,
             retail_price, wholesale_price, is_default, is_sealed_pack
        FROM product_units
@@ -178,8 +221,44 @@ const getProductUnits = async (productId) => {
   return rows;
 };
 
-const getProductStockSummary = async (productId) => {
+// Cost of the most recent delivery, even if it is sold out (pre-fills the next purchase).
+const lastUnitCostBase = async (productId) => {
   const { rows } = await query(
+    `SELECT unit_cost_base FROM stock_batches WHERE product_id = $1 AND deleted_at IS NULL
+      ORDER BY received_date DESC, created_at DESC LIMIT 1`, [productId]);
+  return rows[0] ? Number(rows[0].unit_cost_base) : null;
+};
+
+const shopToday = async (client) => {
+  const { rows } = await exec(client).query(`SELECT to_char(fn_shop_date(now()), 'YYYY-MM-DD') AS d`);
+  return rows[0].d;
+};
+
+// Unopened packs of one size currently on the shelf (all deliveries).
+const sealedPacksOfSize = async (productId, factor, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COALESCE(SUM(sealed_qty), 0)::int AS n FROM stock_batches
+      WHERE product_id = $1 AND deleted_at IS NULL AND pack_tracking = 'tracked' AND pack_size_base = $2`,
+    [productId, factor]);
+  return rows[0].n;
+};
+
+// Has this unit ever been on a sale, purchase or return line?
+const unitIsUsed = async (unitId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT (EXISTS (SELECT 1 FROM sale_items WHERE product_unit_id = $1)
+          OR EXISTS (SELECT 1 FROM purchase_items WHERE product_unit_id = $1)
+          OR EXISTS (SELECT 1 FROM sale_return_items WHERE product_unit_id = $1)
+          OR EXISTS (SELECT 1 FROM purchase_return_items WHERE product_unit_id = $1)) AS used`, [unitId]);
+  return rows[0].used;
+};
+
+const makeDefault = async (unitId, client) => {
+  await exec(client).query(`UPDATE product_units SET is_default = TRUE, updated_at = now() WHERE id = $1`, [unitId]);
+};
+
+const getProductStockSummary = async (productId, client) => {
+  const { rows } = await exec(client).query(
     `SELECT stock_base, stock_value FROM v_product_stock WHERE product_id = $1`,
     [productId]
   );
@@ -198,8 +277,8 @@ const getProductBatches = async (productId) => {
             (SELECT COALESCE(SUM(m.sealed_delta), 0) FROM stock_movements m
               WHERE m.batch_id = b.id AND m.movement_type IN ('purchase','opening') AND m.reversal_of IS NULL AND m.sealed_delta > 0) AS bought_packs
        FROM stock_batches b
-      WHERE b.product_id = $1 AND b.deleted_at IS NULL
-      ORDER BY b.expiry_date NULLS LAST, b.received_date`,
+      WHERE b.product_id = $1 AND b.deleted_at IS NULL AND b.qty_remaining <> 0   -- sold-out deliveries are hidden
+      ORDER BY b.expiry_date NULLS LAST, b.received_date, b.created_at`,
     [productId]
   );
   return rows;
@@ -253,6 +332,10 @@ const softDeleteProduct = async (id, client) => {
     `UPDATE products SET deleted_at = now(), is_active = FALSE WHERE id = $1 AND deleted_at IS NULL`,
     [id]
   );
+  // A deleted product must give its barcodes back, or they can never be used again.
+  if (rowCount > 0) {
+    await exec(client).query(`UPDATE product_units SET barcode = NULL, updated_at = now() WHERE product_id = $1 AND barcode IS NOT NULL`, [id]);
+  }
   return rowCount > 0;
 };
 
@@ -433,10 +516,12 @@ const listMovements = async ({ productId, batchId, type, corrections, limit, off
 };
 
 module.exports = {
+  findCategory, countUndatedBatches, setBatchExpiry,
   listMovements,
   listCategories, createCategory, updateCategory, softDeleteCategory,
   listGroups, findGroup, createGroup, updateGroup, softDeleteGroup,
-  listProducts, findProductById, getProductUnits, getProductStockSummary, getProductBatches,
+  listProducts, findProductById, findUnitByBarcode, countCategoryProducts, detachCategoryProducts,
+  lastUnitCostBase, shopToday, sealedPacksOfSize, unitIsUsed, makeDefault, getProductUnits, getProductStockSummary, getProductBatches,
   createProduct, updateProduct, softDeleteProduct,
   createUnit, findUnit, updateUnit, softDeleteUnit, clearOtherDefaults,
   createBatch, getBatch, createMovement, productHasStockHistory, batchesWithSealedPacks,

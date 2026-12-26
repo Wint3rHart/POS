@@ -47,6 +47,8 @@ const toCustomer = (r) => ({
   isActive: r.is_active,
   balance: r.balance !== undefined ? Number(r.balance) : null, // + = owes us, - = advance
   overdueCount: Number(r.overdue_count || 0),
+  dueSoonCount: Number(r.due_soon_count || 0), // invoices due within the next few days
+  nextDue: ymd(r.next_due),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -65,6 +67,8 @@ const toSale = (r) => ({
   paidAmount: Number(r.paid_amount),
   paymentStatus: r.payment_status,
   dueDate: ymd(r.due_date),
+  dueInDays: r.due_in_days === null || r.due_in_days === undefined ? null : Number(r.due_in_days), // < 0 = overdue
+  isOpen: r.is_open,
   overdue: r.overdue === true,
   voidReason: r.void_reason || null,
   isTaxInvoice: r.is_tax_invoice,
@@ -77,9 +81,9 @@ const toSale = (r) => ({
 });
 
 // ── Customers ────────────────────────────────────────────────────────────
-const listCustomers = async ({ q: term, customerType, isActive, overdue, page = 1, limit = 50 }) => {
+const listCustomers = async ({ q: term, customerType, isActive, overdue, due, page = 1, limit = 50 }) => {
   const offset = (page - 1) * limit;
-  const { rows, total } = await q.listCustomers({ q: term, customerType, isActive, overdue, limit, offset });
+  const { rows, total } = await q.listCustomers({ q: term, customerType, isActive, overdue, due, limit, offset });
   return { items: rows.map(toCustomer), total, page, limit };
 };
 
@@ -135,6 +139,7 @@ const customerOpenSales = async (id) => {
     saleType: r.sale_type,
     saleDate: r.sale_date,
     dueDate: ymd(r.due_date),
+    dueInDays: r.due_in_days === null || r.due_in_days === undefined ? null : Number(r.due_in_days),
     overdue: r.overdue === true,
     total: Number(r.total),
     paidAmount: Number(r.paid_amount),
@@ -236,6 +241,9 @@ const createSale = async (body, userId) =>
       if (unit.product_id !== it.productId) {
         throw ApiError.badRequest('The unit does not belong to that product');
       }
+      if (unit.is_active === false) {
+        throw ApiError.conflict(`"${unit.product_name}" is switched off. Switch it on in Products to sell it.`);
+      }
       // Things counted one by one (bottles, packets) cannot be sold in fractions; kg / litre products can.
       if (unit.base_unit === 'piece' && !Number.isInteger(round4(Number(it.qty) * 1))) {
         throw ApiError.badRequest(`"${unit.product_name}" is counted one by one: type a whole number (1, 2, 3…).`);
@@ -246,6 +254,10 @@ const createSale = async (body, userId) =>
       const tierPrice = saleType === 'wholesale' ? Number(unit.wholesale_price) : Number(unit.retail_price);
       const special = isWalkIn ? null : await q.findSpecialPrice(body.customerId, it.productUnitId, client);
       const listPrice = special !== null ? special : tierPrice;
+      // Never sell at Rs 0 by mistake. To give something free, a manager uses a discount.
+      if (round4(Number(it.unitPrice)) < 0.01 || (!canOverridePrice && !(listPrice > 0))) {
+        throw ApiError.badRequest(`"${unit.product_name}" (${unit.label}) has no price. Set its price first.`);
+      }
       if (!canOverridePrice && round4(Number(it.unitPrice)) < round4(listPrice)) {
         throw ApiError.forbidden(
           `"${unit.product_name}" (${unit.label}) must be sold at ${listPrice} or more; selling below the list price needs manager approval (price.manage)`
@@ -340,12 +352,9 @@ const createSale = async (body, userId) =>
       payment = { id: pay.id, receiptNo, amount: Number(payAmount), method: body.payment.method, allocatedTo: sale.id };
     }
 
-    // Anything left unpaid on a customer account must have a date it is due by.
+    // The due date is optional: leave it blank and the balance simply has no deadline (no overdue notice).
     const paidNow = payment ? round4(Number(payment.amount)) : 0;
-    if (!isWalkIn && round4(total - paidNow) > 0) {
-      if (!body.dueDate) {
-        throw ApiError.badRequest('A sale that is not paid in full needs a due date (the date this balance must be paid by)');
-      }
+    if (!isWalkIn && round4(total - paidNow) > 0 && body.dueDate) {
       const shopToday = await q.shopDate(client);
       if (body.dueDate < shopToday) throw ApiError.badRequest('Due date cannot be before today');
       await q.setSaleDueDate(sale.id, body.dueDate, client);
@@ -369,11 +378,19 @@ const createSale = async (body, userId) =>
     return { ...toSale(finalSale), items, payment };
   });
 
-const updateSale = async (id, { notes }) => {
-  // trg_lock_document: an active sale can only change `notes` (and void fields).
-  const r = await withWriteTx((c) => q.updateSaleNotes(id, notes, c));
+const updateSale = async (id, { notes, dueDate }) => {
+  // trg_lock_document: an active sale can only change `notes` and `due_date` (and void fields).
+  const r = await withWriteTx(async (c) => {
+    if (dueDate !== undefined) {
+      const s = await q.findSale(id, c);
+      if (!s) return null;
+      if (s.status === 'void') throw ApiError.conflict('A voided sale has no due date');
+      if (!s.customer_id) throw ApiError.badRequest('A walk-in sale cannot have a due date');
+    }
+    return q.updateSaleNotes(id, { notes, dueDate }, c);
+  });
   if (!r) throw ApiError.notFound('Sale not found');
-  return { id: r.id, notes: notes ?? null };
+  return { id: r.id, notes: notes ?? null, dueDate: dueDate === undefined ? undefined : dueDate };
 };
 
 const voidSale = async (id, { reason }, userId) => {

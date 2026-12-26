@@ -46,7 +46,7 @@ export default function CategoryManager({ open, onClose }) {
   const addCat = useMutate((b) => api.post('/categories', b), { ...opts, success: 'Category added', onSuccess: () => setCatName('') });
   const renameCat = useMutate(({ id, name }) => api.patch(`/categories/${id}`, { name }), { ...opts, success: 'Category renamed' });
   const moveCat = useMutate(({ id, groupId }) => api.patch(`/categories/${id}`, { groupId: groupId || null }), { ...opts, success: 'Category moved' });
-  const removeCat = useMutate((id) => api.del(`/categories/${id}`), { ...opts, success: 'Category deleted' });
+  const removeCat = useMutate((id) => api.del(`/categories/${id}?detach=true`), { ...opts, success: 'Category deleted' });
 
   const groupList = groups.data || [];
   // grouped categories first (by group name), then the ones with no group
@@ -93,7 +93,7 @@ export default function CategoryManager({ open, onClose }) {
             {catList.map((c) => (
               <NameRow key={c.id} name={c.name}
                 onRename={(name) => renameCat.mutate({ id: c.id, name })} onDelete={() => removeCat.mutate(c.id)}
-                confirmText={`Delete “${c.name}”?`}>
+                confirmText={c.productCount > 0 ? `Delete “${c.name}”? Its ${c.productCount} product${c.productCount === 1 ? '' : 's'} will stay, but with no category.` : `Delete “${c.name}”?`}>
                 {groupSelect(c.groupId || '', (e) => moveCat.mutate({ id: c.id, groupId: e.target.value }), `Group of ${c.name}`)}
               </NameRow>
             ))}

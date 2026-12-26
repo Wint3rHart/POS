@@ -3,9 +3,18 @@
 // Read-only reports. Each method maps a view (or small aggregate) to a clean DTO.
 
 const q = require('../queries/reports.queries');
+const { DUE_SOON_DAYS } = require('../../../utils/due');
 const fq = require('../../finance/queries/finance.queries'); // cash summary for the dashboard
 
 const num = (v) => (v === null || v === undefined ? null : Number(v));
+const ymd = (v) => {
+  if (!v) return null;
+  if (v instanceof Date) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+  }
+  return String(v).slice(0, 10);
+};
 
 const dailySales = async ({ from, to }) => {
   const rows = await q.dailySales({ from, to });
@@ -145,6 +154,8 @@ const openSales = async () => {
     returned: num(r.returned),
     outstanding: num(r.outstanding),
     ageDays: r.age_days,
+    dueDate: ymd(r.due_date),
+    dueInDays: num(r.due_in_days),
   }));
 };
 
@@ -162,7 +173,49 @@ const openPurchases = async () => {
     returned: num(r.returned),
     outstanding: num(r.outstanding),
     ageDays: r.age_days,
+    dueDate: ymd(r.due_date),
+    dueInDays: num(r.due_in_days),
   }));
+};
+
+const vendorPayables = async () => {
+  const rows = await q.vendorPayables();
+  return rows.map((r) => ({
+    vendorId: r.vendor_id,
+    name: r.name,
+    phone: r.phone,
+    balance: num(r.balance),
+    bills: r.bills,
+    overdueBills: r.overdue_bills,
+    overdueAmount: num(r.overdue_amount),
+    dueSoonBills: r.soon_bills,
+    nextDue: ymd(r.next_due),
+  }));
+};
+
+// What needs attention now: overdue + due within DUE_SOON_DAYS, for customers (to collect) and vendors (to pay).
+const dueReminders = async () => {
+  const rows = await q.dueReminders();
+  const items = rows.map((r) => ({
+    kind: r.kind,
+    partyId: r.party_id,
+    partyName: r.party_name,
+    docId: r.doc_id,
+    docNo: r.doc_no,
+    dueDate: ymd(r.due_date),
+    dueInDays: Number(r.days),
+    outstanding: num(r.outstanding),
+  }));
+  const sum = (kind, pred) => {
+    const list = items.filter((i) => i.kind === kind && pred(i));
+    return { count: list.length, amount: Math.round(list.reduce((t, i) => t + i.outstanding, 0) * 100) / 100 };
+  };
+  return {
+    dueSoonDays: DUE_SOON_DAYS,
+    customers: { overdue: sum('customer', (i) => i.dueInDays < 0), soon: sum('customer', (i) => i.dueInDays >= 0) },
+    vendors: { overdue: sum('vendor', (i) => i.dueInDays < 0), soon: sum('vendor', (i) => i.dueInDays >= 0) },
+    items: items.slice(0, 10),
+  };
 };
 
 const customerOverLimit = async () => {
@@ -215,6 +268,10 @@ const dashboard = async () => {
     lowStockCount: s.low_stock_count,
     expiringCount: s.expiring_count,
     overdueCustomers: s.overdue_customers,
+    overdueVendors: s.overdue_vendors,
+    dueSoonCustomers: s.due_soon_customers,
+    dueSoonVendors: s.due_soon_vendors,
+    dueSoonDays: DUE_SOON_DAYS,
   };
 };
 
@@ -222,5 +279,5 @@ module.exports = {
   dailySales, profit, profitLoss, stockByCategory, bestProducts,
   productStock, lowStock, expiringStock,
   customerAging, openSales, openPurchases, customerOverLimit,
-  stockReconciliation, negativeStock, dashboard,
+  stockReconciliation, negativeStock, dashboard, vendorPayables, dueReminders,
 };

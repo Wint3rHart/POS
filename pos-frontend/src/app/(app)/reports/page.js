@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import { daysAgo, fmtDate, fmtMoney, fmtQty, today } from '@/lib/format';
+import DueBadge from '@/components/common/DueBadge';
 import ProfitLossStatement from '@/components/reports/ProfitLossStatement';
 import { Card, DataTable, DateRange, EmptyState, ErrorState, PageHeader, Select, Input } from '@/components/ui';
 
@@ -13,6 +14,7 @@ const m = (k, header) => ({ key: k, header, align: 'right', render: (r) => fmtMo
 const qty = (k, header, unit) => ({ key: k, header, align: 'right', render: (r) => `${fmtQty(r[k])}${unit ? ` ${r[unit] || ''}` : ''}` });
 const profitCol = { key: 'profit', header: 'Profit', align: 'right', render: (r) => <b className={r.profit < 0 ? 'text-danger-500' : 'text-pine-700'}>{r.profit < 0 ? '− ' : ''}{fmtMoney(Math.abs(r.profit))}</b> };
 const marginCol = { key: 'marginPct', header: 'Margin', align: 'right', render: (r) => `${r.marginPct}%` };
+const dueCol = { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.dueDate)}<DueBadge dueDate={r.dueDate} dueInDays={r.dueInDays} /></span> : '—') };
 const date = (k, header) => ({ key: k, header, render: (r) => fmtDate(r[k]) });
 
 // One entry per GET /reports/* endpoint.
@@ -42,9 +44,14 @@ const REPORTS = [
   { id: 'customer-aging', label: 'Customer aging', path: '/reports/customer-aging', rowKey: (r) => r.customerId, total: { key: 'totalOutstanding', label: 'Total receivable' },
     columns: [{ key: 'customerName', header: 'Customer', render: (r) => <b>{r.customerName}</b> }, m('d0_30', '0–30 days'), m('d31_60', '31–60'), m('d61_90', '61–90'), m('d90Plus', '90+'), m('totalOutstanding', 'Total')] },
   { id: 'open-sales', label: 'Unpaid sales', path: '/reports/open-sales', rowKey: (r) => r.saleId, link: (r) => `/sales/${r.saleId}`, total: { key: 'outstanding', label: 'Total outstanding' },
-    columns: [{ key: 'invoiceNo', header: 'Invoice', render: (r) => <b>{r.invoiceNo}</b> }, { key: 'customerName', header: 'Customer', render: (r) => r.customerName || 'Walk-in' }, date('saleDay', 'Date'), { key: 'ageDays', header: 'Age', align: 'right', render: (r) => `${r.ageDays}d` }, m('total', 'Total'), m('paidAmount', 'Paid'), m('returned', 'Returned'), m('outstanding', 'Outstanding')] },
+    columns: [{ key: 'invoiceNo', header: 'Invoice', render: (r) => <b>{r.invoiceNo}</b> }, { key: 'customerName', header: 'Customer', render: (r) => r.customerName || 'Walk-in' }, date('saleDay', 'Date'), { key: 'ageDays', header: 'Age', align: 'right', render: (r) => `${r.ageDays}d` }, dueCol, m('total', 'Total'), m('paidAmount', 'Paid'), m('returned', 'Returned'), m('outstanding', 'Outstanding')] },
   { id: 'open-purchases', label: 'Unpaid purchases', path: '/reports/open-purchases', rowKey: (r) => r.purchaseId, link: (r) => `/purchases/${r.purchaseId}`, total: { key: 'outstanding', label: 'Total payable' },
-    columns: [{ key: 'purchaseNo', header: 'Purchase', render: (r) => <b>{r.purchaseNo}</b> }, { key: 'vendorName', header: 'Vendor' }, date('purchaseDate', 'Date'), { key: 'ageDays', header: 'Age', align: 'right', render: (r) => `${r.ageDays}d` }, m('total', 'Total'), m('paidAmount', 'Paid'), m('returned', 'Returned'), m('outstanding', 'Outstanding')] },
+    columns: [{ key: 'purchaseNo', header: 'Purchase', render: (r) => <b>{r.purchaseNo}</b> }, { key: 'vendorName', header: 'Vendor' }, date('purchaseDate', 'Date'), { key: 'ageDays', header: 'Age', align: 'right', render: (r) => `${r.ageDays}d` }, dueCol, m('total', 'Total'), m('paidAmount', 'Paid'), m('returned', 'Returned'), m('outstanding', 'Outstanding')] },
+  { id: 'vendor-payables', label: 'Vendors we owe', path: '/reports/vendor-payables', rowKey: (r) => r.vendorId, link: (r) => `/vendors/${r.vendorId}`, total: { key: 'balance', label: 'Total we owe' },
+    hint: 'Every vendor you still owe money to. Overdue = bills past their pay-by date. Open a vendor to pay them, in parts if you like.',
+    columns: [{ key: 'name', header: 'Vendor', render: (r) => <b>{r.name}</b> }, { key: 'phone', header: 'Phone', render: (r) => r.phone || '—' }, { key: 'bills', header: 'Open bills', align: 'right' }, m('balance', 'You owe'),
+      { key: 'overdueAmount', header: 'Overdue', align: 'right', render: (r) => (r.overdueAmount > 0 ? <b className="text-danger-500">{fmtMoney(r.overdueAmount)}</b> : '—') },
+      { key: 'nextDue', header: 'Next pay-by', render: (r) => (r.nextDue ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.nextDue)}{r.overdueBills > 0 ? <span className="rounded bg-danger-600 px-2 py-0.5 text-xs font-bold text-white">{r.overdueBills} overdue</span> : r.dueSoonBills > 0 ? <span className="rounded bg-danger-50 px-2 py-0.5 text-xs font-bold text-danger-600 ring-1 ring-danger-500/40">{r.dueSoonBills} due soon</span> : null}</span> : '—') }] },
   { id: 'customer-over-limit', label: 'Over credit limit', path: '/reports/customer-over-limit', rowKey: (r) => r.customerId, link: (r) => `/customers/${r.customerId}`,
     columns: [{ key: 'name', header: 'Customer', render: (r) => <b>{r.name}</b> }, m('creditLimit', 'Limit'), m('balance', 'Owes'), m('overBy', 'Over by')] },
   { id: 'negative-stock', label: 'Negative stock', path: '/reports/negative-stock', rowKey: (r) => r.batchId, link: (r) => `/products/${r.productId}`,

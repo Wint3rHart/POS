@@ -71,7 +71,10 @@ export default function DashboardPage() {
           <div className="divide-y divide-line text-sm">
             <Link href="/products?view=low" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Products at or below reorder level</span><b className={d.lowStockCount ? 'text-danger-500' : ''}>{d.lowStockCount}</b></Link>
             <Link href="/products?view=expiring" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Batches expiring soon</span><b className={d.expiringCount ? 'text-danger-500' : ''}>{d.expiringCount}</b></Link>
+            <Link href="/vendors?due=overdue" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Vendors we have not paid by the due date</span><b className={d.overdueVendors ? 'text-danger-500' : ''}>{d.overdueVendors || 0}</b></Link>
+            <Link href="/vendors?due=urgent" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Vendors to pay within {d.dueSoonDays || 3} days</span><b className={d.dueSoonVendors ? 'text-danger-500' : ''}>{d.dueSoonVendors || 0}</b></Link>
             <Link href="/customers?due=overdue" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Customers past their due date</span><b className={d.overdueCustomers ? 'text-danger-500' : ''}>{d.overdueCustomers || 0}</b></Link>
+            <Link href="/customers?due=urgent" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Customers due within {d.dueSoonDays || 3} days</span><b className={d.dueSoonCustomers ? 'text-danger-500' : ''}>{d.dueSoonCustomers || 0}</b></Link>
             <Link href="/day-closing" className="flex justify-between px-4 py-3 hover:bg-paper"><span>Opening cash today</span><b>{fmtMoney(d.today.cashOpening)}</b></Link>
           </div>
         </Card>

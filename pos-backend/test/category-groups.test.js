@@ -18,7 +18,7 @@ const SKIP = !TEST_DB || !/_test$/.test(TEST_DB);
 
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = TEST_DB || 'postgres://localhost/pos_test';
-process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'a'.repeat(64);
+process.env.JWT_ACCESS = process.env.JWT_ACCESS || 'a'.repeat(64);
 process.env.CORS_ORIGINS = '';
 
 const MIG = path.join(__dirname, '..', 'src', 'db', 'migrations');

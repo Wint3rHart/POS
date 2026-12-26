@@ -8,6 +8,15 @@ const { query, withWriteTx } = require('../../../config/db');
 const q = require('../queries/purchases.queries');
 const ApiError = require('../../../utils/ApiError');
 
+const ymd = (v) => {
+  if (!v) return null;
+  if (v instanceof Date) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+  }
+  return String(v).slice(0, 10);
+};
+
 // A vendor who is switched off (is_active = false) cannot receive new purchases or payments.
 const requireActiveVendor = (v) => {
   if (!v) throw ApiError.notFound('Vendor not found');
@@ -37,6 +46,9 @@ const toVendor = (r) => ({
   notes: r.notes,
   isActive: r.is_active,
   balance: r.balance !== undefined ? Number(r.balance) : null, // + = we owe vendor, - = advance
+  overdueCount: Number(r.overdue_count || 0), // bills past their due date
+  dueSoonCount: Number(r.due_soon_count || 0), // bills due within the next few days
+  nextDue: ymd(r.next_due),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -56,6 +68,9 @@ const toPurchase = (r) => ({
   paymentStatus: r.payment_status,
   status: r.status,
   notes: r.notes,
+  dueDate: ymd(r.due_date),
+  dueInDays: r.due_in_days === null || r.due_in_days === undefined ? null : Number(r.due_in_days), // < 0 = overdue
+  isOpen: r.is_open,
   createdAt: r.created_at,
 });
 
@@ -76,9 +91,9 @@ const toItem = (r) => ({
 });
 
 // ── Vendors ──────────────────────────────────────────────────────────────
-const listVendors = async ({ q: term, isActive, page = 1, limit = 50 }) => {
+const listVendors = async ({ q: term, isActive, due, page = 1, limit = 50 }) => {
   const offset = (page - 1) * limit;
-  const { rows, total } = await q.listVendors({ q: term, isActive, limit, offset });
+  const { rows, total } = await q.listVendors({ q: term, isActive, due, limit, offset });
   return { items: rows.map(toVendor), total, page, limit };
 };
 
@@ -156,6 +171,9 @@ const vendorOpenPurchases = async (id) => {
     returned: Number(r.returned),
     outstanding: Number(r.outstanding),
     ageDays: r.age_days,
+    dueDate: ymd(r.due_date),
+    dueInDays: r.due_in_days === null || r.due_in_days === undefined ? null : Number(r.due_in_days),
+    overdue: r.due_in_days !== null && r.due_in_days !== undefined && Number(r.due_in_days) < 0,
   }));
 };
 
@@ -183,6 +201,8 @@ const getPurchase = async (id) => {
       reference: r.reference,
       status: r.status,
       allocatedAmount: Number(r.allocated_amount),
+      advanceAmount: Number(r.advance_amount || 0), // part of this link paid from advance already held
+      advanceUsedOn: r.advance_used_on || null,
     })),
   };
 };
@@ -192,6 +212,10 @@ const createPurchase = async (body, userId) =>
     // 1. vendor
     requireActiveVendor(await q.findVendor(body.vendorId, client));
     await noFutureDate(body.purchaseDate, 'The purchase date', client);
+    if (body.dueDate) {
+      const billDate = body.purchaseDate || (await q.shopDate(client));
+      if (body.dueDate < billDate) throw ApiError.badRequest('Due date cannot be before the purchase date');
+    }
     if (body.payment) await noFutureDate(body.payment.paymentDate, 'The payment date', client);
     if (body.vendorInvoiceNo) {
       const dup = await q.findActiveVendorBill(body.vendorId, body.vendorInvoiceNo, client);
@@ -210,6 +234,7 @@ const createPurchase = async (body, userId) =>
         otherCharges: body.otherCharges,
         notes: body.notes,
         createdBy: userId,
+        dueDate: body.dueDate,
       },
       client
     );
@@ -314,11 +339,19 @@ const createPurchase = async (body, userId) =>
     return { ...toPurchase(finalPurchase), items, payment };
   });
 
-const updatePurchase = async (id, { notes }) => {
-  // trg_lock_document: an active purchase can only change `notes` (and void fields).
-  const r = await withWriteTx((c) => q.updatePurchaseNotes(id, notes, c));
+const updatePurchase = async (id, { notes, dueDate }) => {
+  // trg_lock_document: an active purchase can only change `notes` and `due_date` (and void fields).
+  const r = await withWriteTx(async (c) => {
+    if (dueDate !== undefined) {
+      const p = await q.findPurchase(id, c);
+      if (!p) return null;
+      if (p.status === 'void') throw ApiError.conflict('A voided purchase has no due date');
+      if (dueDate && dueDate < ymd(p.purchase_date)) throw ApiError.badRequest('Due date cannot be before the purchase date');
+    }
+    return q.updatePurchaseNotes(id, { notes, dueDate }, c);
+  });
   if (!r) throw ApiError.notFound('Purchase not found');
-  return { id: r.id, notes: notes ?? null };
+  return { id: r.id, notes: notes ?? null, dueDate: dueDate === undefined ? undefined : dueDate };
 };
 
 const voidPurchase = async (id, { reason }, userId) => {
@@ -387,6 +420,35 @@ const createPayment = async (vendorId, body, userId) =>
       }
     }
 
+    // Optional: pay part of the bills with money already held as an advance (same transaction as the cash).
+    const advItems = direction === 'out' ? body.advanceAllocations || [] : [];
+    let advApplied = [];
+    let advanceLeft;
+    if (advItems.length) {
+      const open = new Map((await q.vendorOpenPurchases(vendorId, client)).map((r) => [r.purchase_id, r]));
+      const cashBy = new Map((body.allocations || []).map((a) => [a.purchaseId, a.amount]));
+      const seen = new Set();
+      let need = 0;
+      for (const a of advItems) {
+        if (seen.has(a.purchaseId)) throw ApiError.badRequest('The same bill appears twice in the advance part');
+        seen.add(a.purchaseId);
+        const row = open.get(a.purchaseId);
+        if (!row) throw ApiError.badRequest('One of the bills paid from advance is not an unpaid bill of this vendor');
+        const total = round4(a.amount + (cashBy.get(a.purchaseId) || 0));
+        if (total > round4(Number(row.outstanding))) {
+          throw ApiError.badRequest(`${row.purchase_no} only has ${round4(Number(row.outstanding))} outstanding; cash plus advance (${total}) is too much`);
+        }
+        need = round4(need + a.amount);
+      }
+      const credits = await loadAdvanceCredits(vendorId, client);
+      const available = sumLeft(credits);
+      if (available + 0.001 < need) {
+        throw ApiError.badRequest(`Advance paid to this vendor covers ${available}, but ${need} was asked from it`);
+      }
+      advApplied = await spendAdvance(advItems, credits, client, userId);
+      advanceLeft = sumLeft(credits);
+    }
+
     const paymentNo = await q.nextPaymentNo(client);
     const pay = await q.insertVendorPayment(
       {
@@ -420,56 +482,98 @@ const createPayment = async (vendorId, body, userId) =>
       reference: body.reference || null,
       unallocated: direction === 'in' ? 0 : round4(body.amount - allocated), // > 0 means an advance left on the vendor
       allocations,
+      advanceApplied: advApplied,
+      advanceUsed: round4(advApplied.reduce((t, a) => t + a.amount, 0)),
     };
   });
 
+// Advance still sitting with the vendor, as a list of payments with the unspent part of each (oldest first).
+const loadAdvanceCredits = async (vendorId, client) => {
+  const credits = (await q.unallocatedVendorPayments(vendorId, client)).map((r) => ({ id: r.id, left: round4(Number(r.free)) }));
+  // Money the vendor already gave back is no longer sitting with them as an advance.
+  let givenBack = round4(await q.vendorReceivedTotal(vendorId, client));
+  for (const c of credits) {
+    if (givenBack <= 0) break;
+    const d = Math.min(c.left, givenBack);
+    c.left = round4(c.left - d);
+    givenBack = round4(givenBack - d);
+  }
+  return credits;
+};
+const sumLeft = (credits) => round4(credits.reduce((sum, c) => sum + c.left, 0));
+
+// Tie advance money to bills. items = [{ purchaseId, amount }]; an amount may be less than the bill's outstanding.
+const spendAdvance = async (items, credits, client, userId) => {
+  const applied = [];
+  for (const it of items) {
+    let left = round4(it.amount);
+    for (const c of credits) {
+      if (left <= 0) break;
+      if (c.left <= 0) continue;
+      const take = round4(Math.min(left, c.left));
+      await q.addVendorPaymentAllocation({ paymentId: c.id, purchaseId: it.purchaseId, amount: take, userId }, client);
+      c.left = round4(c.left - take);
+      left = round4(left - take);
+      applied.push({ purchaseId: it.purchaseId, paymentId: c.id, amount: take });
+    }
+  }
+  return applied;
+};
+
 // Spend advance money (paid to the vendor but not tied to a bill) on chosen open bills, oldest advance first.
 // The money was already paid; this only ties it to those bills so they show as paid.
-const clearBills = async (vendorId, { purchaseIds }) =>
+const clearBills = async (vendorId, { purchaseIds, allocations }, userId) =>
   withWriteTx(async (client) => {
     requireActiveVendor(await q.findVendor(vendorId, client));
-    const unique = [...new Set(purchaseIds)];
     const open = new Map((await q.vendorOpenPurchases(vendorId, client)).map((r) => [r.purchase_id, r]));
-    const targets = unique.map((id) => {
-      const p = open.get(id);
+    // Whole bills (old behaviour) or part amounts per bill; a part amount may leave the bill partly unpaid.
+    const wanted = (allocations && allocations.length)
+      ? allocations
+      : [...new Set(purchaseIds || [])].map((id) => ({ purchaseId: id, amount: null }));
+    const seen = new Set();
+    const items = wanted.map((w) => {
+      if (seen.has(w.purchaseId)) throw ApiError.badRequest('The same bill appears twice');
+      seen.add(w.purchaseId);
+      const p = open.get(w.purchaseId);
       if (!p) throw ApiError.badRequest('One of the bills is not an unpaid bill of this vendor');
-      return p;
+      const owed = round4(Number(p.outstanding));
+      const amount = w.amount === null ? owed : round4(w.amount);
+      if (amount > owed + 0.0001) throw ApiError.badRequest(`${p.purchase_no} only has ${owed} outstanding; cannot apply ${amount} from advance`);
+      return { purchaseId: w.purchaseId, purchaseNo: p.purchase_no, amount, full: amount >= owed - 0.0001 };
     });
-    const need = round4(targets.reduce((sum, t) => sum + Number(t.outstanding), 0));
-    const credits = (await q.unallocatedVendorPayments(vendorId, client)).map((r) => ({ id: r.id, left: round4(Number(r.free)) }));
-    // Money the vendor already gave back is no longer sitting with them as an advance.
-    let givenBack = round4(await q.vendorReceivedTotal(vendorId, client));
-    for (const c of credits) {
-      if (givenBack <= 0) break;
-      const d = Math.min(c.left, givenBack);
-      c.left = round4(c.left - d);
-      givenBack = round4(givenBack - d);
-    }
-    const available = round4(credits.reduce((sum, c) => sum + c.left, 0));
+    const need = round4(items.reduce((sum, t) => sum + t.amount, 0));
+    const credits = await loadAdvanceCredits(vendorId, client);
+    const available = sumLeft(credits);
     if (available + 0.001 < need) {
       throw ApiError.badRequest(
-        `Advance paid to this vendor covers ${available}, but the selected bills need ${need}. Pay the vendor first, or select fewer bills.`
+        `Advance paid to this vendor covers ${available}, but ${need} was asked from it. Pay the vendor first, or use less.`
       );
     }
-    const applied = [];
-    for (const t of targets) {
-      let left = round4(Number(t.outstanding));
-      for (const c of credits) {
-        if (left <= 0) break;
-        if (c.left <= 0) continue;
-        const take = round4(Math.min(left, c.left));
-        await q.addVendorPaymentAllocation({ paymentId: c.id, purchaseId: t.purchase_id, amount: take }, client);
-        c.left = round4(c.left - take);
-        left = round4(left - take);
-        applied.push({ purchaseId: t.purchase_id, paymentId: c.id, amount: take });
-      }
-    }
+    const applied = await spendAdvance(items.map((t) => ({ purchaseId: t.purchaseId, amount: t.amount })), credits, client, userId);
     return {
-      cleared: targets.map((t) => ({ id: t.purchase_id, purchaseNo: t.purchase_no })),
+      cleared: items.filter((t) => t.full).map((t) => ({ id: t.purchaseId, purchaseNo: t.purchaseNo })),
+      partial: items.filter((t) => !t.full).map((t) => ({ id: t.purchaseId, purchaseNo: t.purchaseNo, amount: t.amount })),
+      advanceUsed: need,
       applied,
-      advanceLeft: round4(credits.reduce((sum, c) => sum + c.left, 0)),
+      advanceLeft: sumLeft(credits),
     };
   });
+
+const listAdvanceUses = async (vendorId) => {
+  if (!(await q.findVendor(vendorId))) throw ApiError.notFound('Vendor not found');
+  return (await q.listAdvanceUses(vendorId)).map((r) => ({
+    id: r.id,
+    usedOn: r.advance_used_on,
+    amount: Number(r.advance_amount),
+    purchaseId: r.purchase_id,
+    purchaseNo: r.purchase_no,
+    sourcePaymentNo: r.source_payment_no,
+    sourcePaymentDate: r.source_payment_date,
+    usedBy: r.used_by || null,
+    // 'cancelled' if the bill or the advance payment was later voided (that use no longer counts)
+    status: r.payment_status === 'active' && r.purchase_status === 'active' ? 'active' : 'void',
+  }));
+};
 
 const listVendorPayments = async (vendorId) => {
   const v = await q.findVendor(vendorId);
@@ -516,5 +620,5 @@ module.exports = {
   voidVendorPayment,
   listVendors, getVendor, createVendor, updateVendor, deleteVendor, vendorLedger, vendorOpenPurchases,
   listPurchases, getPurchase, createPurchase, updatePurchase, voidPurchase,
-  createPayment, clearBills, listVendorPayments,
+  createPayment, clearBills, listVendorPayments, listAdvanceUses,
 };

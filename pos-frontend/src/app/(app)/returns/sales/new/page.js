@@ -37,9 +37,14 @@ function NewSaleReturn() {
     }).catch(() => {});
   }, [saleId]);
 
-  const addProduct = (full) => {
-    const unit = full.units.find((u) => u.isDefault) || full.units[0];
-    setLines((ls) => [...ls, { key: api.newKey(), productId: full.id, name: full.name, units: full.units, unitId: unit.id, unitLabel: unit.label, qty: 1, unitPrice: unit.retailPrice, backToStock: true }]);
+  // unitId is given when the item came from a barcode scan.
+  const addProduct = (full, unitId) => {
+    const unit = (unitId && full.units.find((u) => u.id === unitId)) || full.units.find((u) => u.isDefault) || full.units[0];
+    setLines((ls) => {
+      const same = unitId && ls.find((l) => l.productId === full.id && l.unitId === unit.id);
+      if (same) return ls.map((l) => (l === same ? { ...l, qty: (Number(l.qty) || 0) + 1 } : l));
+      return [...ls, { key: api.newKey(), productId: full.id, name: full.name, units: full.units, unitId: unit.id, unitLabel: unit.label, qty: 1, unitPrice: unit.retailPrice, backToStock: true }];
+    });
   };
   const patch = (key, p) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
   const changeUnit = (l, unitId) => { const u = l.units.find((x) => x.id === unitId); patch(l.key, { unitId, unitLabel: u.label, unitPrice: u.retailPrice }); };

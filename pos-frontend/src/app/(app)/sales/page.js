@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/auth';
 import { daysAgo, fmtDate, fmtDateTime, fmtMoney, today, ymd } from '@/lib/format';
 import { Badge, Button, Card, DataTable, DateRange, EmptyState, ErrorState, PageHeader, Pagination, Select, StatusBadge } from '@/components/ui';
 import PartyPicker from '@/components/common/PartyPicker';
+import DueBadge from '@/components/common/DueBadge';
 
 export default function SalesPage() {
   const { can } = useAuth();
@@ -44,7 +45,7 @@ export default function SalesPage() {
               { key: 'saleDate', header: 'Date', render: (r) => fmtDateTime(r.saleDate) },
               { key: 'customerName', header: 'Customer', render: (r) => r.customerName || <span className="text-ink-3">Walk-in</span> },
               { key: 'saleType', header: 'Type', render: (r) => <Badge>{r.saleType}</Badge> },
-              { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className={r.overdue ? 'font-bold text-danger-600' : ''}>{fmtDate(r.dueDate)}{r.overdue ? ' · past due' : ''}</span> : '—') },
+              { key: 'dueDate', header: 'Due', render: (r) => (r.dueDate ? <span className="inline-flex flex-wrap items-center gap-1.5">{fmtDate(r.dueDate)}<DueBadge dueDate={r.dueDate} dueInDays={r.dueInDays} open={r.isOpen} /></span> : '—') },
               { key: 'total', header: 'Total', align: 'right', render: (r) => fmtMoney(r.total) },
               { key: 'paidAmount', header: 'Paid', align: 'right', render: (r) => fmtMoney(r.paidAmount) },
               { key: 'paymentStatus', header: 'Payment', render: (r) => <StatusBadge value={r.paymentStatus} /> },

@@ -37,10 +37,15 @@ function NewPurchaseReturn() {
     }).catch(() => {});
   }, [purchaseId]);
 
-  const addProduct = (full) => {
-    const unit = full.units.find((u) => u.isDefault) || full.units[0];
+  // unitId is given when the item came from a barcode scan.
+  const addProduct = (full, unitId) => {
+    const unit = (unitId && full.units.find((u) => u.id === unitId)) || full.units.find((u) => u.isDefault) || full.units[0];
     const lastBase = full.batches?.length ? full.batches[full.batches.length - 1].unitCostBase : null;
-    setLines((ls) => [...ls, { key: api.newKey(), productId: full.id, name: full.name, units: full.units, unitId: unit.id, unitLabel: unit.label, qty: 1, unitCost: lastBase ? round4(lastBase * unit.factorToBase) : '' }]);
+    setLines((ls) => {
+      const same = unitId && ls.find((l) => l.productId === full.id && l.unitId === unit.id);
+      if (same) return ls.map((l) => (l === same ? { ...l, qty: (Number(l.qty) || 0) + 1 } : l));
+      return [...ls, { key: api.newKey(), productId: full.id, name: full.name, units: full.units, unitId: unit.id, unitLabel: unit.label, qty: 1, unitCost: lastBase ? round4(lastBase * unit.factorToBase) : '' }];
+    });
   };
   const patch = (key, p) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
   const changeUnit = (l, unitId) => {
