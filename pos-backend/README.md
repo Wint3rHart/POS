@@ -21,7 +21,7 @@ cp .env.example .env
 ```
 Edit `.env`:
 - `DATABASE_URL=postgres://pos_user:choose-a-strong-one@localhost:5432/pos_db`
-- `JWT_ACCESS_SECRET=` output of `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
+- `JWT_ACCESS=` output of `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD` — your own strong password (8+ chars, upper, lower, digit). No default is shipped.
 
 **3. Migrate, seed, run**
@@ -44,7 +44,7 @@ price/credit enforcement, business-rule 4xx mapping, idempotency (incl. cross-us
 isolation), input validation, concurrency, day-lock, RBAC and every report endpoint.
 
 ## Troubleshooting
-- `Invalid environment configuration` — `DATABASE_URL` missing, or `JWT_ACCESS_SECRET` shorter than 32 chars / a placeholder.
+- `Invalid environment configuration` — `DATABASE_URL` missing, or `JWT_ACCESS` shorter than 32 chars / a placeholder.
 - `password authentication failed` — wrong credentials in `DATABASE_URL`.
 - `Seed failed: ADMIN_PASSWORD: ...` — password too weak; `ADMIN_USERNAME` allows letters, digits, `.`, `_`, `-` only.
 - Cannot log in with the seeded password — a `#` inside an unquoted `.env` value starts a comment and truncates it; wrap the password in double quotes.
@@ -74,13 +74,12 @@ isolation), input validation, concurrency, day-lock, RBAC and every report endpo
 **Auth / security**
 - `mustChangePassword` is enforced: until the password is changed only `/auth/change-password`, `/auth/me`, `/auth/logout` work (403 otherwise). The flag is now written inside the create-user transaction.
 - Access tokens issued before a password change/reset stop working immediately.
-- Login returns one 401 message for unknown user, wrong password and locked account (no username enumeration).
+- Login returns one 401 message for unknown user and wrong password (no username enumeration).
 - New admin endpoints: `GET /auth/users`, `PATCH /auth/users/:id/active`, `POST /auth/users/:id/reset-password`.
 - `fn_next_doc_no` only works for active devices.
-- `DB_SSL=true` now verifies the certificate (set `DB_SSL_REJECT_UNAUTHORIZED=false` to opt out). `TRUST_PROXY` (default 1) sets the proxy hop count.
+- `DB_SSL=true` now verifies the certificate (set `DB_SSL_REJECT_UNAUTHORIZED=false` to opt out). `TRUST_PROXY` (default 0) sets the proxy hop count.
 - Global rate limit raised to 1500 / 15 min; `/health` is exempt.
 - `validate()` writes parsed `query` / `params` back, so schema defaults apply.
-- Removed the stale duplicate `001_superstore_schema.sql` (it ran after `001_init_schema.sql` and would fail).
 
 **Still not built (product work, not bugs):** `/sync` module, receipts/print log, binding a device id to a user session. Access tokens are still valid for up to 15 min after logout (a normal JWT trade-off).
 
@@ -105,7 +104,7 @@ isolation), input validation, concurrency, day-lock, RBAC and every report endpo
   are capped at the customer's standing `defaultDiscountPct`.
 - Credit limit: a sale that would push a customer past their `creditLimit` is rejected (409)
   unless the user holds `credit.override` (manager/admin; seeded in `002`).
-- `JWT_ACCESS_SECRET` must be a real secret; known placeholders are rejected at boot.
+- `JWT_ACCESS` must be a real secret; known placeholders are rejected at boot.
 - `Idempotency-Key` header on any POST replays the original response on retry (no duplicate
   documents); same key + different body = 422. Table + middleware (`002` + `middlewares/idempotency.js`).
 - zod array inputs bounded (`.max()`); zod floor bumped to `^3.25.0`.
@@ -131,6 +130,22 @@ src/
 Each module is self-contained: its own `controllers/routes/services/queries/validators`.
 Shared cross-cutting concerns (auth middleware, error handling, pg pool) live under
 `src/middlewares/`, `src/utils/`, `src/config/` so every module reuses them.
+
+## Login behaviour (app developers, read this)
+- `POST /refresh` returns **409** if the same token was just renewed (within 30 s). Do not log out: use the newest saved token.
+- `POST /refresh` also returns `mustChangePassword`.
+- The new password must differ from the current one (400).
+- A `deviceId` sent at login must be a registered, active device. Admin endpoints: `GET /devices`,
+  `POST /devices` `{name, prefix}`, `PATCH /devices/:id/active` `{isActive}`.
+- Set `TRUST_PROXY` to the number of proxies in front of the server (usually 1 on a cloud host). If it is 0
+  behind a proxy, everyone shares one failed-login limit.
+
+## Product behaviour (app developers, read this)
+- Wholesale price empty or 0 = same as retail. Changing only the retail price later does not change wholesale.
+- Sales refuse a unit price of 0. To give something free, a manager uses a discount.
+- `PATCH /products/:id/stock/batches/:batchId/expiry` `{expiryDate}` adds a missing expiry date to a delivery.
+  Turning on expiry tracking returns `warnings` when undated stock exists.
+- Changing `baseUnit` is refused while a kg/litre unit does not match it.
 
 ## Auth endpoints (`/api/auth`)
 | Method | Path | Auth | Body |
@@ -167,7 +182,7 @@ Send `Authorization: Bearer <accessToken>` on protected routes.
 ## Security notes
 - Passwords: Argon2id
 - Access JWT (HS256, 15 min) + rotating opaque refresh token (hash stored, reuse detection)
-- Account lockout after 5 failed logins (15 min), login rate limit, helmet, CORS allow-list
+- Login limit of 10 failed attempts per 15 min per IP, helmet, CORS allow-list (account lockout is currently off)
 - Parameterized SQL only; zod validation on all input
 - Permissions via `role_permissions` + `fn_has_permission`; use
   `requirePermission('sale.create')` (etc.) on future routes

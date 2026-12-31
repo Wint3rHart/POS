@@ -3,6 +3,21 @@
 const svc = require('../services/products.service');
 const asyncHandler = require('../../../utils/asyncHandler');
 
+// ── Category groups ──────────────────────────────────────────────────────
+exports.listGroups = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.listGroups() });
+});
+exports.createGroup = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await svc.createGroup(req.body) });
+});
+exports.updateGroup = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.updateGroup(req.params.id, req.body) });
+});
+exports.deleteGroup = asyncHandler(async (req, res) => {
+  const r = await svc.deleteGroup(req.params.id);
+  res.json({ success: true, message: 'Group deleted', data: r });
+});
+
 // ── Categories ───────────────────────────────────────────────────────────
 exports.listCategories = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.listCategories() });
@@ -14,8 +29,8 @@ exports.updateCategory = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.updateCategory(req.params.id, req.body) });
 });
 exports.deleteCategory = asyncHandler(async (req, res) => {
-  await svc.deleteCategory(req.params.id);
-  res.json({ success: true, message: 'Category deleted' });
+  const r = await svc.deleteCategory(req.params.id, { detach: req.query.detach === true });
+  res.json({ success: true, message: 'Category deleted', data: r });
 });
 
 // ── Products ─────────────────────────────────────────────────────────────
@@ -24,6 +39,9 @@ exports.listProducts = asyncHandler(async (req, res) => {
 });
 exports.getProduct = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.getProduct(req.params.id) });
+});
+exports.getByBarcode = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.getByBarcode(req.params.code) });
 });
 exports.createProduct = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data: await svc.createProduct(req.body) });
@@ -64,11 +82,20 @@ exports.openingStock = asyncHandler(async (req, res) => {
     data: await svc.openingStock(req.params.id, req.body, req.user.id),
   });
 });
+exports.openingStockBulk = asyncHandler(async (req, res) => {
+  res.status(201).json({
+    success: true,
+    data: await svc.openingStockBulk(req.params.id, req.body, req.user.id),
+  });
+});
 exports.adjustStock = asyncHandler(async (req, res) => {
   res.status(201).json({
     success: true,
     data: await svc.adjustStock(req.params.id, req.body, req.user.id),
   });
+});
+exports.setBatchExpiry = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await svc.setBatchExpiry(req.params.id, req.params.batchId, req.body) });
 });
 exports.openPack = asyncHandler(async (req, res) => {
   res.status(201).json({

@@ -43,6 +43,7 @@ const listVendorsSchema = z.object({
   query: z.object({
     q: z.string().trim().max(100).optional(),
     isActive: z.enum(['true', 'false']).optional().transform((v) => (v === undefined ? undefined : v === 'true')),
+    due: z.enum(['overdue', 'urgent']).optional(), // overdue = past the date; urgent = past or due soon
     page: z.coerce.number().int().min(1).optional().default(1),
     limit: z.coerce.number().int().min(1).max(200).optional().default(50),
   }),
@@ -64,6 +65,7 @@ const createPurchaseSchema = z.object({
     purchaseDate: dateStr.optional(),
     discount: z.number().min(0).optional().default(0),
     otherCharges: z.number().min(0).optional().default(0), // transport, loading, etc.
+    dueDate: dateStr.optional().nullable(), // "pay by" date for what is left unpaid; leave out for none
     notes: z.string().max(500).optional(),
     items: z.array(itemBody).min(1, 'a purchase needs at least one item').max(500),
     payment: z
@@ -80,7 +82,9 @@ const createPurchaseSchema = z.object({
 
 const updatePurchaseSchema = z.object({
   params: z.object({ id: uuid }),
-  body: z.object({ notes: z.string().max(500).optional() }),
+  body: z
+    .object({ notes: z.string().max(500).optional(), dueDate: dateStr.nullable().optional() })
+    .refine((b) => b.notes !== undefined || b.dueDate !== undefined, { message: 'Send notes or dueDate' }),
 });
 
 const voidPurchaseSchema = z.object({
@@ -115,9 +119,39 @@ const createPaymentSchema = z.object({
     allocations: z
       .array(z.object({ purchaseId: uuid, amount: z.number().positive() }))
       .optional(),
+    // Optional: also settle part of these bills from advance already held with the vendor (no new money).
+    advanceAllocations: z
+      .array(z.object({ purchaseId: uuid, amount: z.number().positive() }))
+      .max(50)
+      .optional(),
   }).superRefine((body, ctx) => {
+    if (body.direction === 'in' && (body.advanceAllocations || []).length) {
+      ctx.addIssue({ code: 'custom', path: ['advanceAllocations'], message: 'Money received from a vendor cannot use advance' });
+    }
     if (body.direction === 'in' && (body.allocations || []).length) {
       ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'Money received from a vendor cannot be applied to bills' });
+    }
+    // Money paid to a vendor that is not tied to a bill is an ADVANCE: say what it is for.
+    const applied = (body.allocations || []).reduce((s, a) => s + a.amount, 0);
+    if (body.direction === 'out' && applied < body.amount - 0.001 && !(body.notes || '').trim()) {
+      ctx.addIssue({ code: 'custom', path: ['notes'], message: 'Part of this payment is not tied to a bill (an advance). Add a note saying what it is for.' });
+    }
+  }),
+});
+
+// Use advance already paid to the vendor to settle chosen unpaid bills.
+const clearBillsSchema = z.object({
+  params: z.object({ id: uuid }),
+  // Either whole bills (purchaseIds) or part amounts (allocations: [{ purchaseId, amount }]).
+  body: z.object({
+    purchaseIds: z.array(uuid).max(50).optional(),
+    allocations: z.array(z.object({ purchaseId: uuid, amount: z.number().positive('amount must be > 0') })).max(50).optional(),
+  }).superRefine((b, ctx) => {
+    if (!(b.purchaseIds || []).length && !(b.allocations || []).length) {
+      ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'choose at least one bill' });
+    }
+    if ((b.purchaseIds || []).length && (b.allocations || []).length) {
+      ctx.addIssue({ code: 'custom', path: ['allocations'], message: 'send either purchaseIds or allocations, not both' });
     }
   }),
 });
@@ -132,5 +166,5 @@ const idParam = z.object({ params: z.object({ id: uuid }) });
 module.exports = {
   createVendorSchema, updateVendorSchema, listVendorsSchema,
   createPurchaseSchema, updatePurchaseSchema, voidPurchaseSchema, listPurchasesSchema,
-  createPaymentSchema, idParam, voidPaymentSchema,
+  createPaymentSchema, clearBillsSchema, idParam, voidPaymentSchema,
 };

@@ -16,13 +16,13 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DB_SSL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   DB_SSL_REJECT_UNAUTHORIZED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
-  TRUST_PROXY: z.coerce.number().int().min(0).default(1),
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   JWT_ACCESS: z
     .string()
-    .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters')
+    .min(32, 'JWT_ACCESS must be at least 32 characters')
     .refine(
       (s) => !PLACEHOLDER_SECRETS.some((p) => s.toLowerCase().includes(p)),
-      'JWT_ACCESS_SECRET looks like a placeholder. Generate a real one: node -e "console.log(require(\'crypto\').randomBytes(64).toString(\'hex\'))"'
+      'JWT_ACCESS looks like a placeholder. Generate a real one: node -e "console.log(require(\'crypto\').randomBytes(64).toString(\'hex\'))"'
     ),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(7),

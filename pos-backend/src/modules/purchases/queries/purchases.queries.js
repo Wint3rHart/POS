@@ -24,8 +24,19 @@ const nextDocNo = async (docType, client) => {
 const nextPurchaseNo = (client) => nextDocNo('purchase', client);
 const nextPaymentNo = (client) => nextDocNo('vendor_payment', client);
 
+const { DUE_SOON_DAYS } = require('../../../utils/due');
+
 // ── Vendors ──────────────────────────────────────────────────────────────
-const listVendors = async ({ q, isActive, limit, offset }) => {
+// Per-vendor due-date summary over bills that still have money due.
+const VENDOR_DUE_JOIN = `LEFT JOIN LATERAL (
+  SELECT COUNT(*) FILTER (WHERE pp.due_date < t.d)::int AS overdue_count,
+         COUNT(*) FILTER (WHERE pp.due_date >= t.d AND pp.due_date <= t.d + ${DUE_SOON_DAYS})::int AS due_soon_count,
+         MIN(pp.due_date) AS next_due
+    FROM (SELECT fn_shop_date(now()) AS d) t,
+         v_open_purchases x JOIN purchases pp ON pp.id = x.purchase_id
+   WHERE x.vendor_id = v.id AND pp.due_date IS NOT NULL) du ON true`;
+
+const listVendors = async ({ q, isActive, due, limit, offset }) => {
   const where = [`v.deleted_at IS NULL`];
   const params = [];
   if (q) {
@@ -36,25 +47,30 @@ const listVendors = async ({ q, isActive, limit, offset }) => {
     params.push(isActive);
     where.push(`v.is_active = $${params.length}`);
   }
+  if (due === 'overdue') where.push(`du.overdue_count > 0`);
+  if (due === 'urgent') where.push(`(du.overdue_count > 0 OR du.due_soon_count > 0)`);
   const whereSql = where.join(' AND ');
   const { rows } = await query(
     `SELECT v.id, v.name, v.contact_person, v.phone, v.email, v.city, v.ntn, v.is_active, v.created_at,
-            COALESCE(b.balance, 0) AS balance
+            COALESCE(b.balance, 0) AS balance,
+            du.overdue_count, du.due_soon_count, du.next_due
        FROM vendors v
        LEFT JOIN v_vendor_balances b ON b.vendor_id = v.id
+       ${VENDOR_DUE_JOIN}
       WHERE ${whereSql}
       ORDER BY v.name
       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, limit, offset]
   );
-  const { rows: c } = await query(`SELECT COUNT(*)::int AS total FROM vendors v WHERE ${whereSql}`, params);
+  const { rows: c } = await query(`SELECT COUNT(*)::int AS total FROM vendors v ${VENDOR_DUE_JOIN} WHERE ${whereSql}`, params);
   return { rows, total: c[0].total };
 };
 
 const findVendor = async (id, client) => {
   const { rows } = await exec(client).query(
-    `SELECT v.*, COALESCE(b.balance, 0) AS balance
+    `SELECT v.*, COALESCE(b.balance, 0) AS balance, du.overdue_count, du.due_soon_count, du.next_due
        FROM vendors v LEFT JOIN v_vendor_balances b ON b.vendor_id = v.id
+       ${VENDOR_DUE_JOIN}
       WHERE v.id = $1 AND v.deleted_at IS NULL`,
     [id]
   );
@@ -130,9 +146,11 @@ const vendorLedger = async (vendorId) => {
 
 const vendorOpenPurchases = async (vendorId, client) => {
   const { rows } = await exec(client).query(
-    `SELECT purchase_id, purchase_no, vendor_invoice_no, purchase_date, total, paid_amount,
-            returned, outstanding, age_days
-       FROM v_open_purchases WHERE vendor_id = $1 ORDER BY purchase_date`,
+    `SELECT x.purchase_id, x.purchase_no, x.vendor_invoice_no, x.purchase_date, x.total, x.paid_amount,
+            x.returned, x.outstanding, x.age_days, p.due_date,
+            (p.due_date - fn_shop_date(now())) AS due_in_days
+       FROM v_open_purchases x JOIN purchases p ON p.id = x.purchase_id
+      WHERE x.vendor_id = $1 ORDER BY x.purchase_date`,
     [vendorId]
   );
   return rows;
@@ -169,11 +187,11 @@ const purchaseStockUsed = async (id, client) => {
 // ── Purchases ────────────────────────────────────────────────────────────
 const insertPurchase = async (p, client) => {
   const { rows } = await exec(client).query(
-    `INSERT INTO purchases (purchase_no, vendor_id, vendor_invoice_no, purchase_date, discount, other_charges, notes, created_by)
-     VALUES ($1, $2, $3, COALESCE($4, fn_shop_date(now())), $5, $6, $7, $8)
+    `INSERT INTO purchases (purchase_no, vendor_id, vendor_invoice_no, purchase_date, discount, other_charges, notes, created_by, due_date)
+     VALUES ($1, $2, $3, COALESCE($4, fn_shop_date(now())), $5, $6, $7, $8, $9)
      RETURNING *`,
     [p.purchaseNo, p.vendorId, p.vendorInvoiceNo || null, p.purchaseDate || null,
-     p.discount, p.otherCharges, p.notes || null, p.createdBy || null]
+     p.discount, p.otherCharges, p.notes || null, p.createdBy || null, p.dueDate || null]
   );
   return rows[0];
 };
@@ -190,7 +208,8 @@ const findActiveVendorBill = async (vendorId, invoiceNo, client) => {
 
 const findPurchase = async (id, client) => {
   const { rows } = await exec(client).query(
-    `SELECT p.*, v.name AS vendor_name
+    `SELECT p.*, v.name AS vendor_name,
+            CASE WHEN p.status = 'active' THEN p.due_date - fn_shop_date(now()) END AS due_in_days
        FROM purchases p JOIN vendors v ON v.id = p.vendor_id
       WHERE p.id = $1 AND p.deleted_at IS NULL`,
     [id]
@@ -209,7 +228,9 @@ const listPurchases = async ({ vendorId, status, from, to, limit, offset }) => {
   const { rows } = await query(
     `SELECT p.id, p.purchase_no, p.vendor_id, v.name AS vendor_name, p.vendor_invoice_no,
             p.purchase_date, p.subtotal, p.discount, p.other_charges, p.total,
-            p.paid_amount, p.payment_status, p.status, p.created_at
+            p.paid_amount, p.payment_status, p.status, p.created_at, p.due_date,
+            CASE WHEN p.status = 'active' THEN p.due_date - fn_shop_date(now()) END AS due_in_days,
+            EXISTS (SELECT 1 FROM v_open_purchases o WHERE o.purchase_id = p.id) AS is_open
        FROM purchases p JOIN vendors v ON v.id = p.vendor_id
       WHERE ${whereSql}
       ORDER BY p.purchase_date DESC, p.purchase_no DESC
@@ -220,10 +241,16 @@ const listPurchases = async ({ vendorId, status, from, to, limit, offset }) => {
   return { rows, total: c[0].total };
 };
 
-const updatePurchaseNotes = async (id, notes, client) => {
+// patch may hold notes and/or dueDate (null clears the due date); keys that are absent stay as they are.
+const updatePurchaseNotes = async (id, patch, client) => {
+  const sets = [];
+  const params = [id];
+  if (patch.notes !== undefined) { params.push(patch.notes ?? null); sets.push(`notes = $${params.length}`); }
+  if (patch.dueDate !== undefined) { params.push(patch.dueDate ?? null); sets.push(`due_date = $${params.length}`); }
+  if (!sets.length) return { id };
   const { rows } = await exec(client).query(
-    `UPDATE purchases SET notes = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-    [id, notes ?? null]
+    `UPDATE purchases SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    params
   );
   return rows[0] || null;
 };
@@ -296,7 +323,7 @@ const getPurchaseItems = async (purchaseId) => {
 const getPurchasePayments = async (purchaseId) => {
   const { rows } = await query(
     `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.status,
-            vpa.amount AS allocated_amount
+            vpa.amount AS allocated_amount, vpa.advance_amount, vpa.advance_used_on
        FROM vendor_payment_allocations vpa
        JOIN vendor_payments vp ON vp.id = vpa.payment_id
       WHERE vpa.purchase_id = $1 AND vpa.deleted_at IS NULL AND vp.deleted_at IS NULL
@@ -326,6 +353,69 @@ const insertAllocation = async ({ paymentId, purchaseId, amount }, client) => {
   return rows[0];
 };
 
+// Advance money: payments TO the vendor that are not (fully) tied to a bill yet, oldest first.
+const unallocatedVendorPayments = async (vendorId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT vp.id, (vp.amount - COALESCE(a.allocated, 0))::numeric(14,2) AS free
+       FROM vendor_payments vp
+       LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
+                    FROM vendor_payment_allocations x JOIN purchases pv ON pv.id = x.purchase_id AND pv.status = 'active'
+                   WHERE x.deleted_at IS NULL GROUP BY x.payment_id) a
+         ON a.payment_id = vp.id
+      WHERE vp.vendor_id = $1 AND vp.status = 'active' AND vp.deleted_at IS NULL AND vp.direction = 'out'
+        AND vp.amount - COALESCE(a.allocated, 0) > 0
+      ORDER BY vp.payment_date, vp.created_at, vp.payment_no`,
+    [vendorId]
+  );
+  return rows;
+};
+
+// Money the vendor already handed back to us: that part of the advance is gone.
+const vendorReceivedTotal = async (vendorId, client) => {
+  const { rows } = await exec(client).query(
+    `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) AS total
+       FROM vendor_payments
+      WHERE vendor_id = $1 AND direction = 'in' AND status = 'active' AND deleted_at IS NULL`,
+    [vendorId]
+  );
+  return Number(rows[0].total);
+};
+
+// Tie advance money to a bill: adds to an existing payment+bill link or inserts a new one, and records
+// how much of it came from advance (and when / by whom) so the use can be shown later.
+const addVendorPaymentAllocation = async ({ paymentId, purchaseId, amount, userId }, client) => {
+  const { rows } = await exec(client).query(
+    `INSERT INTO vendor_payment_allocations (payment_id, purchase_id, amount, advance_amount, advance_used_on, advance_used_by)
+     VALUES ($1, $2, $3, $3, fn_shop_date(now()), $4)
+     ON CONFLICT (payment_id, purchase_id) WHERE deleted_at IS NULL
+     DO UPDATE SET amount = vendor_payment_allocations.amount + EXCLUDED.amount,
+                   advance_amount = vendor_payment_allocations.advance_amount + EXCLUDED.advance_amount,
+                   advance_used_on = EXCLUDED.advance_used_on,
+                   advance_used_by = EXCLUDED.advance_used_by,
+                   updated_at = now()
+     RETURNING id`,
+    [paymentId, purchaseId, amount, userId || null]
+  );
+  return rows[0];
+};
+
+// Every time advance was used on a bill (newest first).
+const listAdvanceUses = async (vendorId) => {
+  const { rows } = await query(
+    `SELECT a.id, a.advance_amount, a.advance_used_on, a.updated_at,
+            vp.payment_no AS source_payment_no, vp.payment_date AS source_payment_date, vp.status AS payment_status,
+            p.id AS purchase_id, p.purchase_no, p.status AS purchase_status, u.name AS used_by
+       FROM vendor_payment_allocations a
+       JOIN vendor_payments vp ON vp.id = a.payment_id
+       JOIN purchases p ON p.id = a.purchase_id
+       LEFT JOIN users u ON u.id = a.advance_used_by
+      WHERE vp.vendor_id = $1 AND a.deleted_at IS NULL AND vp.deleted_at IS NULL AND a.advance_amount > 0
+      ORDER BY a.advance_used_on DESC, a.updated_at DESC`,
+    [vendorId]
+  );
+  return rows;
+};
+
 // For payment validation: how much is still owed on each purchase (and confirm vendor).
 const getPurchaseForPayment = async (purchaseId, vendorId, client) => {
   const { rows } = await exec(client).query(
@@ -337,7 +427,7 @@ const getPurchaseForPayment = async (purchaseId, vendorId, client) => {
 
 const listVendorPayments = async (vendorId) => {
   const { rows } = await query(
-    `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.status, vp.created_at,
+    `SELECT vp.id, vp.payment_no, vp.payment_date, vp.amount, vp.method, vp.reference, vp.notes, vp.status, vp.created_at,
             vp.direction, COALESCE(a.allocated, 0) AS allocated
        FROM vendor_payments vp
        LEFT JOIN (SELECT x.payment_id, SUM(x.amount) AS allocated
@@ -356,7 +446,7 @@ const voidVendorPayment = async (vendorId, paymentId, userId, reason, client) =>
     `UPDATE vendor_payments
         SET status='void', voided_at=now(), voided_by=$3, void_reason=$4, updated_at=now()
       WHERE id=$2 AND vendor_id=$1 AND status='active' AND deleted_at IS NULL
-      RETURNING id, payment_no`,
+      RETURNING id, payment_no, direction`,
     [vendorId, paymentId, userId, reason]
   );
   return rows[0] || null;
@@ -371,4 +461,5 @@ module.exports = {
   findProductUnit, insertPurchaseItem, insertStockBatch, insertPurchaseMovement,
   getPurchaseItems, getPurchasePayments,
   insertVendorPayment, insertAllocation, getPurchaseForPayment, listVendorPayments,
+  unallocatedVendorPayments, vendorReceivedTotal, addVendorPaymentAllocation, listAdvanceUses,
 };

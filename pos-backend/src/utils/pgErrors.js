@@ -37,7 +37,8 @@ const mapPgError = (err) => {
   if (code === '23502') return { status: 422, message: 'A required value is missing' };
   if (code === 'P0002') return { status: 422, message: 'Referenced record (for example the X-Device-Id device) was not found' };
   if (code === '23001') return { status: 422, message: 'Record is still in use and cannot be changed' };
-  if (code === '22P02' || code === '22007' || code === '22008' || code === '22003' || code === '22001') {
+  if (code === '22P02' || code === '22007' || code === '22008' || code === '22003' || code === '22001' ||
+      code === '22021' || code === '22P05') {
     return { status: 400, message: 'Invalid value in request' };
   }
   if (RETRY_CODES.has(code)) {

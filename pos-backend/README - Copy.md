@@ -21,7 +21,7 @@ cp .env.example .env
 ```
 Edit `.env`:
 - `DATABASE_URL=postgres://pos_user:choose-a-strong-one@localhost:5432/pos_db`
-- `JWT_ACCESS_SECRET=` output of `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
+- `JWT_ACCESS=` output of `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD` — your own strong password (8+ chars, upper, lower, digit). No default is shipped.
 
 **3. Migrate, seed, run**
@@ -44,7 +44,7 @@ price/credit enforcement, business-rule 4xx mapping, idempotency (incl. cross-us
 isolation), input validation, concurrency, day-lock, RBAC and every report endpoint.
 
 ## Troubleshooting
-- `Invalid environment configuration` — `DATABASE_URL` missing, or `JWT_ACCESS_SECRET` shorter than 32 chars / a placeholder.
+- `Invalid environment configuration` — `DATABASE_URL` missing, or `JWT_ACCESS` shorter than 32 chars / a placeholder.
 - `password authentication failed` — wrong credentials in `DATABASE_URL`.
 - `Seed failed: ADMIN_PASSWORD: ...` — password too weak; `ADMIN_USERNAME` allows letters, digits, `.`, `_`, `-` only.
 - Cannot log in with the seeded password — a `#` inside an unquoted `.env` value starts a comment and truncates it; wrap the password in double quotes.
@@ -105,7 +105,7 @@ isolation), input validation, concurrency, day-lock, RBAC and every report endpo
   are capped at the customer's standing `defaultDiscountPct`.
 - Credit limit: a sale that would push a customer past their `creditLimit` is rejected (409)
   unless the user holds `credit.override` (manager/admin; seeded in `002`).
-- `JWT_ACCESS_SECRET` must be a real secret; known placeholders are rejected at boot.
+- `JWT_ACCESS` must be a real secret; known placeholders are rejected at boot.
 - `Idempotency-Key` header on any POST replays the original response on retry (no duplicate
   documents); same key + different body = 422. Table + middleware (`002` + `middlewares/idempotency.js`).
 - zod array inputs bounded (`.max()`); zod floor bumped to `^3.25.0`.

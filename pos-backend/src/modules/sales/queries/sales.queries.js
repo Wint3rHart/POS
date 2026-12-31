@@ -35,7 +35,19 @@ const OVERDUE_COUNT = `(SELECT COUNT(*)::int FROM sales s
     AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
                        AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0)`;
 
-const listCustomers = async ({ q, customerType, isActive, overdue, limit, offset }) => {
+const { DUE_SOON_DAYS } = require('../../../utils/due');
+// Invoices still open that fall due today or within the next few days.
+const DUE_SOON_COUNT = `(SELECT COUNT(*)::int FROM sales s
+  WHERE s.customer_id = c.id AND s.status = 'active' AND s.deleted_at IS NULL
+    AND s.due_date IS NOT NULL AND s.due_date >= fn_shop_date(now()) AND s.due_date <= fn_shop_date(now()) + ${DUE_SOON_DAYS}
+    AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0)`;
+const NEXT_DUE = `(SELECT MIN(s.due_date) FROM sales s
+  WHERE s.customer_id = c.id AND s.status = 'active' AND s.deleted_at IS NULL AND s.due_date IS NOT NULL
+    AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0)`;
+
+const listCustomers = async ({ q, customerType, isActive, overdue, due, limit, offset }) => {
   const where = [`c.deleted_at IS NULL`];
   const params = [];
   if (q) {
@@ -44,13 +56,14 @@ const listCustomers = async ({ q, customerType, isActive, overdue, limit, offset
   }
   if (customerType) { params.push(customerType); where.push(`c.customer_type = $${params.length}`); }
   if (isActive !== undefined) { params.push(isActive); where.push(`c.is_active = $${params.length}`); }
-  if (overdue === true) where.push(`${OVERDUE_COUNT} > 0`);
+  if (overdue === true || due === 'overdue') where.push(`${OVERDUE_COUNT} > 0`);
+  if (due === 'urgent') where.push(`(${OVERDUE_COUNT} > 0 OR ${DUE_SOON_COUNT} > 0)`);
   const whereSql = where.join(' AND ');
   const { rows } = await query(
     `SELECT c.id, c.name, c.business_name, c.customer_type, c.phone, c.city, c.ntn,
             c.default_price_tier, c.default_discount_pct, c.credit_limit, c.is_active, c.created_at,
             COALESCE(b.balance, 0) AS balance,
-            ${OVERDUE_COUNT} AS overdue_count
+            ${OVERDUE_COUNT} AS overdue_count, ${DUE_SOON_COUNT} AS due_soon_count, ${NEXT_DUE} AS next_due
        FROM customers c LEFT JOIN v_customer_balances b ON b.customer_id = c.id
       WHERE ${whereSql}
       ORDER BY c.name
@@ -63,7 +76,8 @@ const listCustomers = async ({ q, customerType, isActive, overdue, limit, offset
 
 const findCustomer = async (id, client) => {
   const { rows } = await exec(client).query(
-    `SELECT c.*, COALESCE(b.balance, 0) AS balance, ${OVERDUE_COUNT} AS overdue_count
+    `SELECT c.*, COALESCE(b.balance, 0) AS balance, ${OVERDUE_COUNT} AS overdue_count,
+            ${DUE_SOON_COUNT} AS due_soon_count, ${NEXT_DUE} AS next_due
        FROM customers c LEFT JOIN v_customer_balances b ON b.customer_id = c.id
       WHERE c.id = $1 AND c.deleted_at IS NULL`,
     [id]
@@ -144,6 +158,7 @@ const customerOpenSales = async (customerId, client) => {
             COALESCE(r.returned, 0)::numeric(14,2) AS returned,
             (s.total - s.paid_amount - COALESCE(r.returned, 0))::numeric(14,2) AS outstanding,
             (fn_shop_date(now()) - fn_shop_date(s.sale_date)) AS age_days,
+            (s.due_date - fn_shop_date(now())) AS due_in_days,
             (s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())) AS overdue
        FROM sales s
        LEFT JOIN (SELECT sale_id, SUM(total) AS returned
@@ -192,6 +207,7 @@ const insertSale = async (s, client) => {
 const findSale = async (id, client) => {
   const { rows } = await exec(client).query(
     `SELECT s.*, c.name AS customer_name,
+            CASE WHEN s.status = 'active' THEN s.due_date - fn_shop_date(now()) END AS due_in_days,
             (s.status = 'active' AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
              AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
                        AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0) AS overdue
@@ -224,6 +240,9 @@ const listSales = async ({ customerId, saleType, status, from, to, limit, offset
   const { rows } = await query(
     `SELECT s.id, s.invoice_no, s.customer_id, c.name AS customer_name, s.sale_type, s.sale_date, s.due_date,
             s.subtotal, s.discount, s.total, s.paid_amount, s.payment_status, s.status, s.is_tax_invoice, s.created_at,
+            CASE WHEN s.status = 'active' THEN s.due_date - fn_shop_date(now()) END AS due_in_days,
+            (s.status = 'active' AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
+                       AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0) AS is_open,
             (s.status = 'active' AND s.due_date IS NOT NULL AND s.due_date < fn_shop_date(now())
              AND s.total - s.paid_amount - COALESCE((SELECT SUM(r.total) FROM sale_returns r WHERE r.sale_id = s.id AND r.status = 'active'
                        AND r.deleted_at IS NULL AND r.refund_mode = 'account_credit'), 0) > 0) AS overdue
@@ -237,10 +256,16 @@ const listSales = async ({ customerId, saleType, status, from, to, limit, offset
   return { rows, total: c[0].total };
 };
 
-const updateSaleNotes = async (id, notes, client) => {
+// patch may hold notes and/or dueDate (null clears the due date); keys that are absent stay as they are.
+const updateSaleNotes = async (id, patch, client) => {
+  const sets = [];
+  const params = [id];
+  if (patch.notes !== undefined) { params.push(patch.notes ?? null); sets.push(`notes = $${params.length}`); }
+  if (patch.dueDate !== undefined) { params.push(patch.dueDate ?? null); sets.push(`due_date = $${params.length}`); }
+  if (!sets.length) return { id };
   const { rows } = await exec(client).query(
-    `UPDATE sales SET notes = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-    [id, notes ?? null]
+    `UPDATE sales SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    params
   );
   return rows[0] || null;
 };
@@ -258,7 +283,7 @@ const voidSale = async (id, userId, reason, client) => {
 const findProductUnit = async (unitId, client) => {
   const { rows } = await exec(client).query(
     `SELECT u.factor_to_base, u.is_sealed_pack, u.product_id, u.label, u.retail_price, u.wholesale_price,
-            p.base_unit, p.name AS product_name
+            p.base_unit, p.is_active, p.name AS product_name
        FROM product_units u JOIN products p ON p.id = u.product_id
       WHERE u.id = $1 AND u.deleted_at IS NULL AND p.deleted_at IS NULL`,
     [unitId]
